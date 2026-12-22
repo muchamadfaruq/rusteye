@@ -565,10 +565,39 @@ window.rustEyeApp = function () {
       this.showCameraForm = true;
     },
 
+    _parseMaskedRtsp(maskedUrl) {
+      if (!maskedUrl) return null;
+      try {
+        const normalized = maskedUrl.replace(/^rtsp(s?):\/\//i, "http$1://");
+        const u = new URL(normalized);
+        const pathWithQuery = `${u.pathname || ""}${u.search || ""}`;
+        let channel = 1;
+        const chEzviz = pathWithQuery.match(/\/ch(\d+)\//i);
+        const chHik = pathWithQuery.match(/\/Streaming\/Channels\/(\d+)0[12]/i);
+        const chDahua = pathWithQuery.match(/[?&]channel=(\d+)/i);
+        if (chEzviz) channel = Number(chEzviz[1]) || 1;
+        else if (chHik) channel = Number(chHik[1]) || 1;
+        else if (chDahua) channel = Number(chDahua[1]) || 1;
+
+        return {
+          host: u.hostname || "",
+          port: u.port ? Number(u.port) : 554,
+          username: u.username ? decodeURIComponent(u.username) : "",
+          channel,
+          path: pathWithQuery || "/stream1",
+        };
+      } catch (_) {
+        return null;
+      }
+    },
+
     openEditCamera(cam) {
       this.editingCameraId = cam.id;
       this.formProbeResult = null;
       const meta = this.presets.find((p) => p.id === cam.brand);
+      const parsedMain = this._parseMaskedRtsp(cam.main_stream_masked);
+      const parsedSub = this._parseMaskedRtsp(cam.sub_stream_masked);
+
       this.cameraForm = {
         name: cam.name,
         group_name: cam.group_name,
@@ -582,13 +611,13 @@ window.rustEyeApp = function () {
         record_max_mb: Number(cam.record_max_mb) || 1024,
       };
       this.helperForm = {
-        host: "",
-        port: meta ? meta.default_port : 554,
-        username: meta ? meta.default_username : "admin",
+        host: parsedMain ? parsedMain.host : "",
+        port: parsedMain ? parsedMain.port : (meta ? meta.default_port : 554),
+        username: parsedMain && parsedMain.username ? parsedMain.username : (meta ? meta.default_username : "admin"),
         password: "",
-        channel: 1,
-        custom_main_path: "/stream1",
-        custom_sub_path: "/stream2",
+        channel: parsedMain ? parsedMain.channel : 1,
+        custom_main_path: parsedMain ? parsedMain.path : "/stream1",
+        custom_sub_path: parsedSub ? parsedSub.path : "/stream2",
       };
       this.showCameraForm = true;
     },
