@@ -105,6 +105,8 @@ impl CameraService {
             .map(validate_rtsp_url)
             .transpose()?;
 
+        let record_max_mb = validate_record_max_mb(input.record_max_mb.unwrap_or(1024))?;
+
         let now = Utc::now().to_rfc3339();
         let camera = Camera {
             id: Uuid::new_v4().simple().to_string(),
@@ -115,6 +117,8 @@ impl CameraService {
             sub_stream_url,
             enabled: input.enabled.unwrap_or(true),
             is_public: input.is_public.unwrap_or(false),
+            record_enabled: input.record_enabled.unwrap_or(false),
+            record_max_mb,
             created_at: now.clone(),
             updated_at: now,
         };
@@ -204,6 +208,14 @@ impl CameraService {
             camera.is_public = is_public;
         }
 
+        if let Some(record_enabled) = input.record_enabled {
+            camera.record_enabled = record_enabled;
+        }
+
+        if let Some(record_max_mb) = input.record_max_mb {
+            camera.record_max_mb = validate_record_max_mb(record_max_mb)?;
+        }
+
         camera.updated_at = Utc::now().to_rfc3339();
         self.writer.update(&camera).await?;
 
@@ -243,6 +255,20 @@ impl CameraService {
     pub async fn relay_healthy(&self) -> bool {
         self.relay.health_check().await
     }
+}
+
+fn validate_record_max_mb(mb: u64) -> AppResult<u64> {
+    if mb < 50 {
+        return Err(AppError::Validation(
+            "Batas maksimal rekaman minimal 50 MB".to_string(),
+        ));
+    }
+    if mb > 1_048_576 {
+        return Err(AppError::Validation(
+            "Batas maksimal rekaman tidak boleh melebihi 1.048.576 MB (1 TB)".to_string(),
+        ));
+    }
+    Ok(mb)
 }
 
 #[cfg(test)]
@@ -352,6 +378,8 @@ mod tests {
                 ),
                 enabled: Some(true),
                 is_public: Some(true),
+                record_enabled: Some(true),
+                record_max_mb: Some(500),
             })
             .await
             .unwrap();
@@ -376,6 +404,8 @@ mod tests {
                     clear_sub_stream: None,
                     enabled: Some(false),
                     is_public: None,
+                    record_enabled: None,
+                    record_max_mb: None,
                 },
             )
             .await

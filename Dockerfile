@@ -26,7 +26,7 @@ COPY --from=builder /build/target/release/rusteye /app/rusteye
 COPY static /app/static
 COPY migrations /app/migrations
 
-RUN mkdir -p /app/data && chown -R rusteye:rusteye /app
+RUN mkdir -p /app/data /app/recordings && chown -R rusteye:rusteye /app
 
 USER rusteye
 

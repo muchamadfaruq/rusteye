@@ -5,6 +5,7 @@
 # Local secrets & runtime data
 .env
 /data
+/recordings
 
 # Auto-generated TLS certificates (MediaMTX MoQ)
 auto.crt

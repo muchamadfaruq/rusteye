@@ -20,6 +20,8 @@ struct CameraRow {
     sub_stream_url: Option<String>,
     enabled: i64,
     is_public: i64,
+    record_enabled: i64,
+    record_max_mb: i64,
     created_at: String,
     updated_at: String,
 }
@@ -35,6 +37,8 @@ impl From<CameraRow> for Camera {
             sub_stream_url: row.sub_stream_url,
             enabled: row.enabled != 0,
             is_public: row.is_public != 0,
+            record_enabled: row.record_enabled != 0,
+            record_max_mb: row.record_max_mb.max(50) as u64,
             created_at: row.created_at,
             updated_at: row.updated_at,
         }
@@ -109,7 +113,7 @@ impl CameraReader for SqliteCameraRepository {
         let rows = sqlx::query_as::<_, CameraRow>(
             r#"
             SELECT id, name, group_name, brand, main_stream_url, sub_stream_url,
-                   enabled, is_public, created_at, updated_at
+                   enabled, is_public, record_enabled, record_max_mb, created_at, updated_at
             FROM cameras
             ORDER BY group_name COLLATE NOCASE ASC, name COLLATE NOCASE ASC
             "#,
@@ -125,7 +129,7 @@ impl CameraReader for SqliteCameraRepository {
         let row = sqlx::query_as::<_, CameraRow>(
             r#"
             SELECT id, name, group_name, brand, main_stream_url, sub_stream_url,
-                   enabled, is_public, created_at, updated_at
+                   enabled, is_public, record_enabled, record_max_mb, created_at, updated_at
             FROM cameras
             WHERE id = ?
             "#,
@@ -146,9 +150,9 @@ impl CameraWriter for SqliteCameraRepository {
             r#"
             INSERT INTO cameras (
                 id, name, group_name, brand, main_stream_url, sub_stream_url,
-                enabled, is_public, created_at, updated_at
+                enabled, is_public, record_enabled, record_max_mb, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
         )
         .bind(&camera.id)
@@ -159,6 +163,8 @@ impl CameraWriter for SqliteCameraRepository {
         .bind(&camera.sub_stream_url)
         .bind(i64::from(camera.enabled))
         .bind(i64::from(camera.is_public))
+        .bind(i64::from(camera.record_enabled))
+        .bind(camera.record_max_mb as i64)
         .bind(&camera.created_at)
         .bind(&camera.updated_at)
         .execute(&self.pool)
@@ -173,7 +179,8 @@ impl CameraWriter for SqliteCameraRepository {
             r#"
             UPDATE cameras
             SET name = ?, group_name = ?, brand = ?, main_stream_url = ?,
-                sub_stream_url = ?, enabled = ?, is_public = ?, updated_at = ?
+                sub_stream_url = ?, enabled = ?, is_public = ?,
+                record_enabled = ?, record_max_mb = ?, updated_at = ?
             WHERE id = ?
             "#,
         )
@@ -184,6 +191,8 @@ impl CameraWriter for SqliteCameraRepository {
         .bind(&camera.sub_stream_url)
         .bind(i64::from(camera.enabled))
         .bind(i64::from(camera.is_public))
+        .bind(i64::from(camera.record_enabled))
+        .bind(camera.record_max_mb as i64)
         .bind(&camera.updated_at)
         .bind(&camera.id)
         .execute(&self.pool)
@@ -230,6 +239,8 @@ mod tests {
             ),
             enabled: true,
             is_public: false,
+            record_enabled: true,
+            record_max_mb: 2048,
             created_at: "2026-01-01T00:00:00Z".to_string(),
             updated_at: "2026-01-01T00:00:00Z".to_string(),
         };
@@ -240,17 +251,21 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].name, "Teras Depan");
         assert!(!list[0].is_public);
+        assert!(list[0].record_enabled);
+        assert_eq!(list[0].record_max_mb, 2048);
 
         let mut updated = cam.clone();
         updated.name = "Gerbang".to_string();
         updated.enabled = false;
         updated.is_public = true;
+        updated.record_max_mb = 512;
         repo.update(&updated).await.unwrap();
 
         let fetched = repo.find_by_id("cam123").await.unwrap().unwrap();
         assert_eq!(fetched.name, "Gerbang");
         assert!(!fetched.enabled);
         assert!(fetched.is_public);
+        assert_eq!(fetched.record_max_mb, 512);
 
         assert!(repo.delete("cam123").await.unwrap());
         assert!(!repo.delete("cam123").await.unwrap());

@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use async_trait::async_trait;
 use bytes::Bytes;
 use http::Method;
@@ -6,6 +8,7 @@ use serde::Serialize;
 use crate::domain::auth::{MediaMtxAuthRequest, SessionUser};
 use crate::domain::camera::Camera;
 use crate::domain::probe::ProbeResult;
+use crate::domain::recording::{CleanupReport, StoredSegment};
 use crate::error::AppResult;
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -83,4 +86,13 @@ pub trait AuthService: Send + Sync {
     fn create_stream_token(&self, path: &str, ttl_secs: u64) -> AppResult<String>;
     fn verify_stream_token(&self, token: &str, expected_path: &str) -> bool;
     fn authorize_mediamtx(&self, req: &MediaMtxAuthRequest) -> bool;
+}
+
+/// Manages stored camera recording files and per-camera size-based auto-pruning (ISP).
+#[async_trait]
+pub trait RecordingStore: Send + Sync {
+    async fn list_segments(&self, camera_id: &str) -> AppResult<Vec<StoredSegment>>;
+    async fn resolve_segment_path(&self, camera_id: &str, filename: &str) -> AppResult<PathBuf>;
+    async fn delete_segment(&self, camera_id: &str, filename: &str) -> AppResult<u64>;
+    async fn enforce_quota(&self, camera_id: &str, max_bytes: u64) -> AppResult<CleanupReport>;
 }

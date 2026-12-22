@@ -24,6 +24,14 @@ window.rustEyeApp = function () {
     serverInfo: null,
     syncingRelay: false,
 
+    // Recordings & Storage Quota
+    storageSummaries: [],
+    selectedRecCameraId: "",
+    recordings: [],
+    loadingRecordings: false,
+    activeRecording: null,
+    cleaningRecordings: false,
+
     // Live players registry (not reactive Proxy issues)
     _gridPlayers: {},
     _focusPlayer: null,
@@ -52,6 +60,8 @@ window.rustEyeApp = function () {
       clear_sub_stream: false,
       enabled: true,
       is_public: false,
+      record_enabled: false,
+      record_max_mb: 1024,
     },
     helperForm: {
       host: "",
@@ -338,6 +348,8 @@ window.rustEyeApp = function () {
         this.destroyAllGridPlayers();
         if (tab === "settings") {
           this.fetchServerInfo();
+        } else if (tab === "recordings") {
+          this.loadRecordingsTab();
         }
       }
     },
@@ -538,6 +550,8 @@ window.rustEyeApp = function () {
         clear_sub_stream: false,
         enabled: true,
         is_public: false,
+        record_enabled: false,
+        record_max_mb: 1024,
       };
       this.helperForm = {
         host: "",
@@ -564,6 +578,8 @@ window.rustEyeApp = function () {
         clear_sub_stream: false,
         enabled: cam.enabled,
         is_public: Boolean(cam.is_public),
+        record_enabled: Boolean(cam.record_enabled),
+        record_max_mb: Number(cam.record_max_mb) || 1024,
       };
       this.helperForm = {
         host: "",
@@ -681,6 +697,8 @@ window.rustEyeApp = function () {
               clear_sub_stream: this.cameraForm.clear_sub_stream,
               enabled: this.cameraForm.enabled,
               is_public: this.cameraForm.is_public,
+              record_enabled: this.cameraForm.record_enabled,
+              record_max_mb: Math.max(50, Number(this.cameraForm.record_max_mb) || 1024),
             }
           : {
               name: this.cameraForm.name.trim(),
@@ -690,6 +708,8 @@ window.rustEyeApp = function () {
               sub_stream_url: this.cameraForm.sub_stream_url.trim() || null,
               enabled: this.cameraForm.enabled,
               is_public: this.cameraForm.is_public,
+              record_enabled: this.cameraForm.record_enabled,
+              record_max_mb: Math.max(50, Number(this.cameraForm.record_max_mb) || 1024),
             };
 
         const resp = await this.apiFetch(url, {
@@ -840,6 +860,145 @@ window.rustEyeApp = function () {
         this.showToast(err.message || "Gagal sinkronisasi ke MediaMTX", "error");
       } finally {
         this.syncingRelay = false;
+      }
+    },
+
+    async loadRecordingsTab() {
+      await this.fetchStorageSummaries();
+      if (!this.selectedRecCameraId && this.cameras.length > 0) {
+        const recCam = this.cameras.find((c) => c.record_enabled) || this.cameras[0];
+        this.selectedRecCameraId = recCam.id;
+      }
+      if (this.selectedRecCameraId) {
+        await this.fetchCameraRecordings(this.selectedRecCameraId);
+      }
+    },
+
+    async fetchStorageSummaries() {
+      try {
+        const resp = await this.apiFetch("/api/recordings/summary");
+        if (resp.ok) {
+          this.storageSummaries = await resp.json();
+        }
+      } catch (_) {}
+    },
+
+    async selectRecordingCamera(cameraId) {
+      this.selectedRecCameraId = cameraId;
+      this.activeRecording = null;
+      await this.fetchCameraRecordings(cameraId);
+    },
+
+    async fetchCameraRecordings(cameraId) {
+      if (!cameraId) {
+        this.recordings = [];
+        return;
+      }
+      this.loadingRecordings = true;
+      try {
+        const resp = await this.apiFetch(`/api/recordings/${encodeURIComponent(cameraId)}`);
+        if (resp.ok) {
+          this.recordings = await resp.json();
+        } else {
+          this.recordings = [];
+        }
+      } catch (_) {
+        this.recordings = [];
+      } finally {
+        this.loadingRecordings = false;
+      }
+    },
+
+    playRecording(seg) {
+      this.activeRecording = seg;
+      this.$nextTick(() => {
+        const vid = document.getElementById("recording-player");
+        if (vid) {
+          vid.load();
+          vid.play().catch(() => {});
+        }
+      });
+    },
+
+    async deleteRecordingSegment(seg) {
+      try {
+        const resp = await this.apiFetch(
+          `/api/recordings/${encodeURIComponent(seg.camera_id)}/${encodeURIComponent(seg.filename)}`,
+          { method: "DELETE" }
+        );
+        if (!resp.ok) {
+          const data = await resp.json().catch(() => ({}));
+          this.showToast(data.error || "Gagal menghapus rekaman", "error");
+          return;
+        }
+        if (this.activeRecording && this.activeRecording.filename === seg.filename) {
+          this.activeRecording = null;
+        }
+        this.showToast("Klip rekaman dihapus", "success");
+        await Promise.all([
+          this.fetchStorageSummaries(),
+          this.fetchCameraRecordings(seg.camera_id),
+        ]);
+      } catch (err) {
+        this.showToast(err.message || "Gagal menghapus rekaman", "error");
+      }
+    },
+
+    async runRecordingsCleanup() {
+      this.cleaningRecordings = true;
+      try {
+        const resp = await this.apiFetch("/api/recordings/cleanup", { method: "POST" });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          this.showToast(data.error || "Gagal membersihkan kuota rekaman", "error");
+          return;
+        }
+        if (data.deleted_files > 0) {
+          this.showToast(
+            `Berhasil menghapus ${data.deleted_files} file lama (${this.formatBytes(data.freed_bytes)} dibebaskan)`,
+            "success"
+          );
+        } else {
+          this.showToast("Semua kamera masih di bawah batas penyimpanan", "info");
+        }
+        await Promise.all([
+          this.fetchStorageSummaries(),
+          this.selectedRecCameraId ? this.fetchCameraRecordings(this.selectedRecCameraId) : Promise.resolve(),
+        ]);
+      } catch (err) {
+        this.showToast(err.message || "Gagal membersihkan kuota rekaman", "error");
+      } finally {
+        this.cleaningRecordings = false;
+      }
+    },
+
+    formatBytes(bytes) {
+      const b = Number(bytes) || 0;
+      if (b < 1024) return `${b} B`;
+      if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+      if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+      return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    },
+
+    formatMbLabel(mb) {
+      const val = Number(mb) || 0;
+      if (val >= 1024 && val % 1024 === 0) return `${val / 1024} GB`;
+      if (val >= 1024) return `${(val / 1024).toFixed(1)} GB`;
+      return `${val} MB`;
+    },
+
+    formatRecordingTime(iso) {
+      try {
+        return new Date(iso).toLocaleString("id-ID", {
+          day: "2-digit",
+          month: "short",
+          year: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+        });
+      } catch (_) {
+        return iso;
       }
     },
 

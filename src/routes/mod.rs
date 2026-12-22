@@ -1,4 +1,5 @@
 use axum::extract::{Request, State};
+use axum::http::{header, HeaderValue};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::{get, patch, post};
@@ -24,6 +25,24 @@ async fn require_auth(
         .ok_or_else(|| AppError::Unauthorized("Sesi tidak valid atau sudah berakhir".to_string()))?;
 
     Ok(next.run(req).await)
+}
+
+async fn security_headers(req: Request, next: Next) -> Response {
+    let mut resp = next.run(req).await;
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::X_FRAME_OPTIONS,
+        HeaderValue::from_static("SAMEORIGIN"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    resp
 }
 
 pub fn build_router(state: AppState, static_dir: &str) -> Router {
@@ -53,6 +72,23 @@ pub fn build_router(state: AppState, static_dir: &str) -> Router {
         .route(
             "/api/cameras/{id}/snapshot",
             get(handlers::cameras::snapshot_camera),
+        )
+        .route(
+            "/api/recordings/summary",
+            get(handlers::recordings::storage_summary),
+        )
+        .route(
+            "/api/recordings/cleanup",
+            post(handlers::recordings::cleanup_recordings),
+        )
+        .route(
+            "/api/recordings/{camera_id}",
+            get(handlers::recordings::list_recordings),
+        )
+        .route(
+            "/api/recordings/{camera_id}/{filename}",
+            get(handlers::recordings::stream_recording)
+                .delete(handlers::recordings::delete_recording),
         )
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
@@ -91,6 +127,7 @@ pub fn build_router(state: AppState, static_dir: &str) -> Router {
         .merge(public_routes)
         .merge(protected_routes)
         .fallback_service(ServeDir::new(static_dir))
+        .layer(middleware::from_fn(security_headers))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -109,12 +146,14 @@ mod tests {
 
     use super::*;
     use crate::domain::{
-        BrandPresetRegistry, Camera, ProbeResult, ProxiedResponse, RelayProxy, RelaySync,
-        SnapshotCapturer, StreamProber, SyncReport,
+        BrandPresetRegistry, Camera, CleanupReport, ProbeResult, ProxiedResponse, RecordingStore,
+        RelayProxy, RelaySync, SnapshotCapturer, StoredSegment, StreamProber, SyncReport,
     };
-    use crate::error::AppResult;
+    use crate::error::{AppError, AppResult};
     use crate::infra::SqliteCameraRepository;
-    use crate::services::{CameraService, HmacAuthService, StreamService};
+    use crate::services::{
+        CameraService, HmacAuthService, LoginRateLimiter, RecordingService, StreamService,
+    };
 
     struct NoopRelay;
 
@@ -218,6 +257,32 @@ mod tests {
         }
     }
 
+    struct MockRecordingStore;
+
+    #[async_trait]
+    impl RecordingStore for MockRecordingStore {
+        async fn list_segments(&self, _camera_id: &str) -> AppResult<Vec<StoredSegment>> {
+            Ok(Vec::new())
+        }
+        async fn resolve_segment_path(
+            &self,
+            _camera_id: &str,
+            _filename: &str,
+        ) -> AppResult<std::path::PathBuf> {
+            Err(AppError::NotFound("not found".into()))
+        }
+        async fn delete_segment(&self, _camera_id: &str, _filename: &str) -> AppResult<u64> {
+            Ok(0)
+        }
+        async fn enforce_quota(
+            &self,
+            _camera_id: &str,
+            _max_bytes: u64,
+        ) -> AppResult<CleanupReport> {
+            Ok(CleanupReport::default())
+        }
+    }
+
     async fn test_router() -> Router {
         let repo = Arc::new(
             SqliteCameraRepository::connect("sqlite::memory:")
@@ -226,6 +291,7 @@ mod tests {
         );
         let relay = Arc::new(NoopRelay);
         let media = Arc::new(MockMediaTool);
+        let rec_store = Arc::new(MockRecordingStore);
         let presets = Arc::new(BrandPresetRegistry::default_registry());
         let auth = Arc::new(HmacAuthService::new(
             "secret-pass",
@@ -240,16 +306,19 @@ mod tests {
             presets.clone(),
         ));
         let stream_service = Arc::new(StreamService::new(
-            repo,
+            repo.clone(),
             relay,
             media.clone(),
             media,
             auth.clone(),
         ));
+        let recording_service = Arc::new(RecordingService::new(repo, rec_store));
         let state = AppState {
             auth_service: auth,
             camera_service,
             stream_service,
+            recording_service,
+            login_rate_limiter: Arc::new(LoginRateLimiter::new(10, 300)),
             preset_registry: presets,
             cookie_secure: false,
             session_ttl_secs: 3600,

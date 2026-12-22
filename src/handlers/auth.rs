@@ -32,16 +32,47 @@ fn build_session_cookie(token: &str, max_age_secs: u64, secure: bool) -> String 
     cookie
 }
 
+fn client_key(headers: &HeaderMap) -> String {
+    if let Some(xff) = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return xff.to_string();
+    }
+    if let Some(xri) = headers
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return xri.to_string();
+    }
+    "direct".to_string()
+}
+
 pub async fn login(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(payload): Json<LoginRequest>,
 ) -> AppResult<Response> {
+    let key = client_key(&headers);
+    if state.login_rate_limiter.is_limited(&key) {
+        return Err(AppError::TooManyRequests(
+            "Terlalu banyak percobaan login gagal. Coba lagi dalam 5 menit.".to_string(),
+        ));
+    }
+
     if !state.auth_service.verify_admin_password(&payload.password) {
+        state.login_rate_limiter.record_failure(&key);
         return Err(AppError::Unauthorized(
             "Password admin tidak sesuai".to_string(),
         ));
     }
 
+    state.login_rate_limiter.reset(&key);
     let (token, expires_at) = state.auth_service.create_session_token()?;
     let cookie = build_session_cookie(&token, state.session_ttl_secs, state.cookie_secure);
 

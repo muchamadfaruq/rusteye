@@ -18,6 +18,7 @@ pub struct AppConfig {
     pub mediamtx_whep_url: String,
     pub mediamtx_hls_url: String,
     pub static_dir: String,
+    pub recordings_dir: String,
     pub probe_timeout_secs: u64,
     pub snapshot_timeout_secs: u64,
 }
@@ -36,6 +37,7 @@ impl fmt::Debug for AppConfig {
             .field("mediamtx_whep_url", &self.mediamtx_whep_url)
             .field("mediamtx_hls_url", &self.mediamtx_hls_url)
             .field("static_dir", &self.static_dir)
+            .field("recordings_dir", &self.recordings_dir)
             .field("probe_timeout_secs", &self.probe_timeout_secs)
             .field("snapshot_timeout_secs", &self.snapshot_timeout_secs)
             .finish()
@@ -107,6 +109,7 @@ impl AppConfig {
                 "http://mediamtx:8888",
             )),
             static_dir: env_or_default("STATIC_DIR", "static"),
+            recordings_dir: env_or_default("RECORDINGS_DIR", "recordings"),
             probe_timeout_secs: parse_u64_env("PROBE_TIMEOUT_SECS", 10)?.max(2),
             snapshot_timeout_secs: parse_u64_env("SNAPSHOT_TIMEOUT_SECS", 12)?.max(2),
         })

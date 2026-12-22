@@ -17,12 +17,15 @@ use tracing_subscriber::EnvFilter;
 
 use crate::config::AppConfig;
 use crate::domain::{
-    AuthService, BrandPresetRegistry, RelayProxy, RelaySync, SnapshotCapturer, StreamProber,
+    AuthService, BrandPresetRegistry, RecordingStore, RelayProxy, RelaySync, SnapshotCapturer,
+    StreamProber,
 };
-use crate::infra::{FfmpegRunner, MediaMtxClient, SqliteCameraRepository};
+use crate::infra::{FfmpegRunner, FsRecordingStore, MediaMtxClient, SqliteCameraRepository};
 use crate::repositories::{CameraReader, CameraWriter};
 use crate::routes::build_router;
-use crate::services::{CameraService, HmacAuthService, StreamService};
+use crate::services::{
+    CameraService, HmacAuthService, LoginRateLimiter, RecordingService, StreamService,
+};
 use crate::state::AppState;
 
 #[tokio::main]
@@ -93,21 +96,54 @@ async fn main() {
     ));
 
     let stream_service = Arc::new(StreamService::new(
-        camera_reader,
+        camera_reader.clone(),
         relay_proxy,
         stream_prober,
         snapshot_capturer,
         auth_service.clone(),
     ));
 
+    let recording_store: Arc<dyn RecordingStore> =
+        match FsRecordingStore::new(&config.recordings_dir) {
+            Ok(store) => Arc::new(store),
+            Err(err) => {
+                eprintln!("Gagal inisialisasi folder rekaman: {err}");
+                std::process::exit(1);
+            }
+        };
+    let recording_service = Arc::new(RecordingService::new(camera_reader, recording_store));
+
     let state = AppState {
         auth_service,
         camera_service: camera_service.clone(),
         stream_service,
+        recording_service: recording_service.clone(),
+        login_rate_limiter: Arc::new(LoginRateLimiter::new(10, 300)),
         preset_registry,
         cookie_secure: config.cookie_secure,
         session_ttl_secs: config.session_ttl_secs,
     };
+
+    // Background per-camera recording quota enforcement (setiap 60 detik).
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(60));
+        loop {
+            interval.tick().await;
+            match recording_service.enforce_all_quotas().await {
+                Ok(report) if report.deleted_files > 0 => {
+                    info!(
+                        deleted_files = report.deleted_files,
+                        freed_mb = report.freed_bytes / (1024 * 1024),
+                        "Pembersihan otomatis kuota rekaman selesai"
+                    );
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    warn!(error = %err, "Gagal menjalankan pembersihan kuota rekaman otomatis");
+                }
+            }
+        }
+    });
 
     // Background startup sync: tunggu MediaMTX siap lalu sinkronkan semua kamera aktif.
     tokio::spawn(async move {

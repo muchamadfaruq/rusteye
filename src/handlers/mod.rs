@@ -2,6 +2,7 @@ pub mod auth;
 pub mod cameras;
 pub mod health;
 pub mod presets;
+pub mod recordings;
 pub mod stream;
 
 use axum::http::{header, HeaderMap};

@@ -47,6 +47,8 @@ pub struct Camera {
     pub sub_stream_url: Option<String>,
     pub enabled: bool,
     pub is_public: bool,
+    pub record_enabled: bool,
+    pub record_max_mb: u64,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -65,6 +67,8 @@ impl fmt::Debug for Camera {
             )
             .field("enabled", &self.enabled)
             .field("is_public", &self.is_public)
+            .field("record_enabled", &self.record_enabled)
+            .field("record_max_mb", &self.record_max_mb)
             .field("created_at", &self.created_at)
             .field("updated_at", &self.updated_at)
             .finish()
@@ -115,6 +119,8 @@ pub struct CreateCameraInput {
     pub sub_stream_url: Option<String>,
     pub enabled: Option<bool>,
     pub is_public: Option<bool>,
+    pub record_enabled: Option<bool>,
+    pub record_max_mb: Option<u64>,
 }
 
 impl fmt::Debug for CreateCameraInput {
@@ -130,6 +136,8 @@ impl fmt::Debug for CreateCameraInput {
             )
             .field("enabled", &self.enabled)
             .field("is_public", &self.is_public)
+            .field("record_enabled", &self.record_enabled)
+            .field("record_max_mb", &self.record_max_mb)
             .finish()
     }
 }
@@ -144,6 +152,8 @@ pub struct UpdateCameraInput {
     pub clear_sub_stream: Option<bool>,
     pub enabled: Option<bool>,
     pub is_public: Option<bool>,
+    pub record_enabled: Option<bool>,
+    pub record_max_mb: Option<u64>,
 }
 
 impl fmt::Debug for UpdateCameraInput {
@@ -163,6 +173,8 @@ impl fmt::Debug for UpdateCameraInput {
             .field("clear_sub_stream", &self.clear_sub_stream)
             .field("enabled", &self.enabled)
             .field("is_public", &self.is_public)
+            .field("record_enabled", &self.record_enabled)
+            .field("record_max_mb", &self.record_max_mb)
             .finish()
     }
 }
@@ -178,6 +190,8 @@ pub struct CameraResponse {
     pub has_sub_stream: bool,
     pub enabled: bool,
     pub is_public: bool,
+    pub record_enabled: bool,
+    pub record_max_mb: u64,
     pub created_at: String,
     pub updated_at: String,
     pub whep_sub_url: String,
@@ -205,6 +219,8 @@ impl From<&Camera> for CameraResponse {
             has_sub_stream: cam.has_sub_stream(),
             enabled: cam.enabled,
             is_public: cam.is_public,
+            record_enabled: cam.record_enabled,
+            record_max_mb: cam.record_max_mb,
             created_at: cam.created_at.clone(),
             updated_at: cam.updated_at.clone(),
             whep_sub_url: format!("/stream/whep/{}/{sub_profile}", cam.id),
@@ -394,6 +410,8 @@ mod tests {
             ),
             enabled: true,
             is_public: false,
+            record_enabled: false,
+            record_max_mb: 1024,
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
         };

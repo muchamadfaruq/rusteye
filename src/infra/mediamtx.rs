@@ -55,13 +55,18 @@ impl MediaMtxClient {
         }
     }
 
-    async fn upsert_path(&self, path_name: &str, source_url: &str) -> AppResult<()> {
+    async fn upsert_path(&self, path_name: &str, source_url: &str, record: bool) -> AppResult<()> {
         let body = json!({
             "source": source_url,
-            "sourceOnDemand": true,
+            "sourceOnDemand": !record,
             "sourceOnDemandStartTimeout": "10s",
             "sourceOnDemandCloseAfter": "30s",
-            "rtspTransport": "tcp"
+            "rtspTransport": "tcp",
+            "record": record,
+            "recordFormat": "fmp4",
+            "recordSegmentDuration": "5m",
+            "recordPartDuration": "1s",
+            "recordDeleteAfter": "0s"
         });
 
         let add_url = format!("{}/v3/config/paths/add/{path_name}", self.api_url);
@@ -186,8 +191,12 @@ impl RelaySync for MediaMtxClient {
             return self.remove_camera(&camera.id).await;
         }
 
-        self.upsert_path(&camera.main_path_name(), &camera.main_stream_url)
-            .await?;
+        self.upsert_path(
+            &camera.main_path_name(),
+            &camera.main_stream_url,
+            camera.record_enabled,
+        )
+        .await?;
 
         if let Some(sub_url) = camera
             .sub_stream_url
@@ -195,7 +204,8 @@ impl RelaySync for MediaMtxClient {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            self.upsert_path(&camera.sub_path_name(), sub_url).await?;
+            self.upsert_path(&camera.sub_path_name(), sub_url, false)
+                .await?;
         } else if let Err(err) = self.delete_path(&camera.sub_path_name()).await {
             warn!(camera_id = %camera.id, error = %err, "Gagal membersihkan path sub stream lama");
         }

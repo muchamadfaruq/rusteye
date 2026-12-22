@@ -152,6 +152,17 @@
         </button>
 
         <button
+          @click="switchTab('recordings')"
+          class="w-full min-h-[46px] flex items-center gap-3 px-4 rounded-xl text-sm font-medium transition"
+          :class="activeTab === 'recordings' ? 'bg-orange-500/15 text-orange-300 border border-orange-500/30' : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'"
+        >
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5" fill="currentColor"/>
+          </svg>
+          <span>Rekaman</span>
+        </button>
+
+        <button
           @click="switchTab('settings')"
           class="w-full min-h-[46px] flex items-center gap-3 px-4 rounded-xl text-sm font-medium transition"
           :class="activeTab === 'settings' ? 'bg-orange-500/15 text-orange-300 border border-orange-500/30' : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'"
@@ -186,7 +197,7 @@
           <div class="min-w-0">
             <div class="flex items-center gap-2">
               <h2 class="text-base sm:text-lg font-bold text-white truncate"
-                x-text="!authenticated ? 'RustEye Live' : activeTab === 'live' ? 'Live View' : activeTab === 'cameras' ? 'Manajemen Kamera' : 'Pengaturan'"></h2>
+                x-text="!authenticated ? 'RustEye Live' : activeTab === 'live' ? 'Live View' : activeTab === 'cameras' ? 'Manajemen Kamera' : activeTab === 'recordings' ? 'Rekaman & Kuota' : 'Pengaturan'"></h2>
               <span x-show="!authenticated" class="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-400/30 text-cyan-300 shrink-0">
                 Publik
               </span>
@@ -396,6 +407,8 @@
                       <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full"
                         :class="cam.is_public ? 'bg-sky-500/15 text-sky-300 border border-sky-400/30' : 'bg-slate-800 text-slate-400'"
                         x-text="cam.is_public ? 'Publik (Tanpa Login)' : 'Privat'"></span>
+                      <span x-show="cam.record_enabled" class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30"
+                        x-text="'REC • Maks ' + formatMbLabel(cam.record_max_mb)"></span>
                     </div>
                     <div class="mt-2 space-y-1 text-xs font-mono text-slate-400 break-all">
                       <div><span class="text-slate-500 font-sans font-semibold">Main:</span> <span x-text="cam.main_stream_masked"></span></div>
@@ -466,6 +479,139 @@
                 </div>
               </div>
             </template>
+          </div>
+        </section>
+
+        <!-- RECORDINGS / PLAYBACK TAB -->
+        <section x-show="authenticated && activeTab === 'recordings'" class="space-y-5 max-w-5xl mx-auto">
+          <!-- Storage Summary per Camera -->
+          <div class="rounded-2xl border border-slate-800 bg-surface p-4 sm:p-5 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 class="text-base font-bold text-white">Kuota Penyimpanan Per Kamera</h3>
+                <p class="text-xs text-slate-400">Rekaman terlama otomatis terhapus setiap 60 detik bila melebihi batas.</p>
+              </div>
+              <button
+                @click="runRecordingsCleanup()"
+                :disabled="cleaningRecordings"
+                class="min-h-[44px] px-4 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-200 text-xs font-semibold hover:bg-amber-500/20 disabled:opacity-50"
+              >
+                <span x-show="!cleaningRecordings">Jalankan Auto-Hapus</span>
+                <span x-show="cleaningRecordings">Membersihkan...</span>
+              </button>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              <template x-for="item in storageSummaries" :key="item.camera_id">
+                <button
+                  type="button"
+                  @click="selectRecordingCamera(item.camera_id)"
+                  class="text-left rounded-xl border p-3.5 space-y-2 transition"
+                  :class="selectedRecCameraId === item.camera_id ? 'border-orange-500/60 bg-orange-500/10' : 'border-slate-800 bg-obsidian hover:border-slate-700'"
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-semibold text-sm text-white truncate" x-text="item.camera_name"></span>
+                    <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full"
+                      :class="item.record_enabled ? 'bg-rose-500/20 text-rose-300' : 'bg-slate-800 text-slate-400'"
+                      x-text="item.record_enabled ? 'REC ON' : 'OFF'"></span>
+                  </div>
+                  <div class="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+                    <div
+                      class="h-full rounded-full transition-all"
+                      :class="item.usage_percent >= 85 ? 'bg-rose-500' : item.usage_percent >= 60 ? 'bg-amber-400' : 'bg-cyan-400'"
+                      :style="`width: ${Math.min(100, item.usage_percent)}%`"
+                    ></div>
+                  </div>
+                  <div class="flex items-center justify-between text-[11px] text-slate-400">
+                    <span x-text="`${formatBytes(item.used_bytes)} / ${formatMbLabel(item.max_mb)}`"></span>
+                    <span x-text="`${item.segment_count} klip`"></span>
+                  </div>
+                </button>
+              </template>
+            </div>
+          </div>
+
+          <!-- Active Video Player -->
+          <div x-show="activeRecording" class="rounded-2xl border border-slate-800 bg-black overflow-hidden shadow-2xl">
+            <div class="px-4 py-3 bg-surface/90 border-b border-slate-800 flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div class="text-sm font-bold text-white truncate" x-text="activeRecording?.camera_name"></div>
+                <div class="text-xs text-slate-400 truncate" x-text="activeRecording ? formatRecordingTime(activeRecording.modified_at) + ' • ' + formatBytes(activeRecording.size_bytes) : ''"></div>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <a
+                  :href="activeRecording?.download_url"
+                  class="min-h-[44px] px-3.5 rounded-xl border border-cyan-500/40 bg-cyan-500/10 text-cyan-200 text-xs font-semibold flex items-center"
+                >
+                  Unduh MP4
+                </a>
+                <button
+                  @click="activeRecording = null"
+                  class="w-11 h-11 rounded-xl bg-slate-800 text-slate-200 flex items-center justify-center"
+                >
+                  <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                    <path d="M18 6L6 18M6 6l12 12"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+            <video
+              id="recording-player"
+              class="w-full max-h-[65vh] bg-black"
+              controls
+              playsinline
+              :src="activeRecording?.stream_url"
+            ></video>
+          </div>
+
+          <!-- Recordings List -->
+          <div class="rounded-2xl border border-slate-800 bg-surface p-4 sm:p-5 space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="text-sm font-bold text-white">Daftar Klip Rekaman (Segmen 5 Menit)</h3>
+              <button
+                @click="selectedRecCameraId && fetchCameraRecordings(selectedRecCameraId)"
+                class="min-h-[40px] px-3 rounded-xl border border-slate-700 bg-obsidian text-xs text-slate-300 hover:text-white"
+              >
+                Muat Ulang
+              </button>
+            </div>
+
+            <div x-show="loadingRecordings" class="py-8 text-center text-sm text-slate-400">Memuat daftar rekaman...</div>
+
+            <div x-show="!loadingRecordings && recordings.length === 0" class="py-8 text-center text-sm text-slate-400">
+              Belum ada file rekaman untuk kamera ini. Aktifkan <strong class="text-slate-200">Perekaman Otomatis</strong> di menu Edit Kamera pada tab Kamera.
+            </div>
+
+            <div x-show="!loadingRecordings && recordings.length > 0" class="divide-y divide-slate-800/80">
+              <template x-for="seg in recordings" :key="seg.filename">
+                <div class="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div class="min-w-0">
+                    <div class="text-sm font-semibold text-white" x-text="formatRecordingTime(seg.modified_at)"></div>
+                    <div class="text-xs font-mono text-slate-400 truncate" x-text="seg.filename + ' • ' + formatBytes(seg.size_bytes)"></div>
+                  </div>
+                  <div class="flex items-center gap-2 shrink-0">
+                    <button
+                      @click="playRecording(seg)"
+                      class="min-h-[44px] px-3.5 rounded-xl bg-orange-500 text-slate-950 text-xs font-bold hover:brightness-110"
+                    >
+                      Putar
+                    </button>
+                    <a
+                      :href="seg.download_url"
+                      class="min-h-[44px] px-3.5 rounded-xl border border-slate-700 bg-obsidian text-slate-200 text-xs font-semibold flex items-center"
+                    >
+                      Unduh
+                    </a>
+                    <button
+                      @click="deleteRecordingSegment(seg)"
+                      class="min-h-[44px] px-3.5 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-200 text-xs font-semibold"
+                    >
+                      Hapus
+                    </button>
+                  </div>
+                </div>
+              </template>
+            </div>
           </div>
         </section>
 
@@ -560,41 +706,82 @@
             </div>
           </div>
         </section>
+
+        <!-- Footer Watermark -->
+        <footer class="mt-10 pt-5 border-t border-slate-800/60 text-center text-xs text-slate-400 space-y-2">
+          <div>
+            Dibuat oleh <span class="font-semibold text-slate-200">Muchamad Faruq</span>
+          </div>
+          <div class="flex items-center justify-center flex-wrap gap-3">
+            <a
+              href="https://instagram.com/payuq"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-slate-800 bg-surface/80 text-slate-300 hover:text-pink-300 hover:border-pink-500/40 transition"
+            >
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <rect x="2" y="2" width="20" height="20" rx="5" ry="5"/><path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"/><line x1="17.5" y1="6.5" x2="17.51" y2="6.5"/>
+              </svg>
+              <span>@payuq</span>
+            </a>
+            <a
+              href="https://github.com/muchamadfaruq"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-slate-800 bg-surface/80 text-slate-300 hover:text-white hover:border-slate-600 transition"
+            >
+              <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24">
+                <path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/>
+              </svg>
+              <span>github.com/muchamadfaruq</span>
+            </a>
+          </div>
+        </footer>
       </main>
     </div>
 
     <!-- Mobile Bottom Navigation Bar (Admin Only) -->
     <nav x-show="authenticated" class="md:hidden fixed inset-x-0 bottom-0 z-40 border-t border-slate-800/90 bg-obsidian/95 backdrop-blur-xl safe-pb">
-      <div class="grid grid-cols-3 h-16">
+      <div class="grid grid-cols-4 h-16">
         <button
           @click="switchTab('live')"
           class="flex flex-col items-center justify-center gap-1 min-h-[44px] transition"
           :class="activeTab === 'live' ? 'text-orange-400' : 'text-slate-400'"
         >
-          <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
             <rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>
           </svg>
-          <span class="text-[11px] font-semibold">Live View</span>
+          <span class="text-[11px] font-semibold">Live</span>
         </button>
         <button
           @click="switchTab('cameras')"
           class="flex flex-col items-center justify-center gap-1 min-h-[44px] transition"
           :class="activeTab === 'cameras' ? 'text-orange-400' : 'text-slate-400'"
         >
-          <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
             <path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/>
           </svg>
           <span class="text-[11px] font-semibold">Kamera</span>
+        </button>
+        <button
+          @click="switchTab('recordings')"
+          class="flex flex-col items-center justify-center gap-1 min-h-[44px] transition"
+          :class="activeTab === 'recordings' ? 'text-orange-400' : 'text-slate-400'"
+        >
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5" fill="currentColor"/>
+          </svg>
+          <span class="text-[11px] font-semibold">Rekaman</span>
         </button>
         <button
           @click="switchTab('settings')"
           class="flex flex-col items-center justify-center gap-1 min-h-[44px] transition"
           :class="activeTab === 'settings' ? 'text-orange-400' : 'text-slate-400'"
         >
-          <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
             <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/>
           </svg>
-          <span class="text-[11px] font-semibold">Pengaturan</span>
+          <span class="text-[11px] font-semibold">Setelan</span>
         </button>
       </div>
     </nav>
@@ -849,6 +1036,41 @@
             <div class="text-xs text-slate-400">Pengunjung dapat menonton kamera ini langsung tanpa login admin (URL &amp; IP kamera tetap tersembunyi).</div>
           </div>
         </label>
+
+        <!-- Per-Camera Recording Settings -->
+        <div class="rounded-2xl border border-slate-800 bg-obsidian/70 p-4 space-y-3">
+          <label class="flex items-start gap-3 min-h-[44px] cursor-pointer">
+            <input type="checkbox" x-model="cameraForm.record_enabled" class="w-5 h-5 mt-0.5 accent-rose-500" />
+            <div>
+              <div class="text-sm font-semibold text-slate-100">Aktifkan Perekaman Otomatis (Server)</div>
+              <div class="text-xs text-slate-400">MediaMTX merekam Main Stream menjadi klip MP4 per 5 menit tanpa re-encode CPU.</div>
+            </div>
+          </label>
+
+          <div x-show="cameraForm.record_enabled" class="space-y-2.5 pt-1">
+            <label class="block text-xs font-semibold text-slate-300">
+              Batas Maksimal Ukuran Rekaman (MB)
+            </label>
+            <input
+              type="number"
+              min="50"
+              max="1048576"
+              step="50"
+              x-model.number="cameraForm.record_max_mb"
+              class="w-full min-h-[44px] rounded-xl border border-slate-700 bg-surface px-3.5 text-sm text-white"
+            />
+            <div class="flex flex-wrap gap-1.5">
+              <button type="button" @click="cameraForm.record_max_mb = 500" class="px-2.5 py-1.5 rounded-lg border border-slate-700 bg-surface text-xs text-slate-300 hover:border-orange-500">500 MB</button>
+              <button type="button" @click="cameraForm.record_max_mb = 1024" class="px-2.5 py-1.5 rounded-lg border border-slate-700 bg-surface text-xs text-slate-300 hover:border-orange-500">1 GB</button>
+              <button type="button" @click="cameraForm.record_max_mb = 2048" class="px-2.5 py-1.5 rounded-lg border border-slate-700 bg-surface text-xs text-slate-300 hover:border-orange-500">2 GB</button>
+              <button type="button" @click="cameraForm.record_max_mb = 5120" class="px-2.5 py-1.5 rounded-lg border border-slate-700 bg-surface text-xs text-slate-300 hover:border-orange-500">5 GB</button>
+              <button type="button" @click="cameraForm.record_max_mb = 10240" class="px-2.5 py-1.5 rounded-lg border border-slate-700 bg-surface text-xs text-slate-300 hover:border-orange-500">10 GB</button>
+            </div>
+            <p class="text-[11px] text-slate-400">
+              File rekaman terlama untuk kamera ini akan <strong class="text-slate-200">otomatis terhapus</strong> saat total ukuran melewati <span class="text-orange-300 font-semibold" x-text="formatMbLabel(cameraForm.record_max_mb)"></span>.
+            </p>
+          </div>
+        </div>
       </div>
 
       <!-- Probe Preview inside Form -->

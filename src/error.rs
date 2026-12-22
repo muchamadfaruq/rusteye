@@ -23,6 +23,9 @@ pub enum AppError {
     Conflict(String),
 
     #[error("{0}")]
+    TooManyRequests(String),
+
+    #[error("{0}")]
     BadGateway(String),
 
     #[error("{0}")]
@@ -39,6 +42,7 @@ impl AppError {
             Self::Forbidden(_) => StatusCode::FORBIDDEN,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Conflict(_) => StatusCode::CONFLICT,
+            Self::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
             Self::BadGateway(_) => StatusCode::BAD_GATEWAY,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }

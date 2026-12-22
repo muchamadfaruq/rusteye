@@ -3,6 +3,7 @@ pub mod camera;
 pub mod ports;
 pub mod preset;
 pub mod probe;
+pub mod recording;
 
 pub use auth::{MediaMtxAuthRequest, SessionUser};
 pub use camera::{
@@ -10,7 +11,9 @@ pub use camera::{
     PublicCameraResponse, StreamProfile, UpdateCameraInput,
 };
 pub use ports::{
-    AuthService, ProxiedResponse, RelayProxy, RelaySync, SnapshotCapturer, StreamProber, SyncReport,
+    AuthService, ProxiedResponse, RecordingStore, RelayProxy, RelaySync, SnapshotCapturer,
+    StreamProber, SyncReport,
 };
 pub use preset::{BrandPresetRegistry, BuiltStreamUrls, PresetMetadata, PresetUrlParams};
 pub use probe::ProbeResult;
+pub use recording::{CameraStorageSummary, CleanupReport, RecordingSegment, StoredSegment};
