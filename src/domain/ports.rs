@@ -1,0 +1,86 @@
+use async_trait::async_trait;
+use bytes::Bytes;
+use http::Method;
+use serde::Serialize;
+
+use crate::domain::auth::{MediaMtxAuthRequest, SessionUser};
+use crate::domain::camera::Camera;
+use crate::domain::probe::ProbeResult;
+use crate::error::AppResult;
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SyncReport {
+    pub synced: usize,
+    pub removed: usize,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProxiedResponse {
+    pub status: u16,
+    pub content_type: Option<String>,
+    pub location: Option<String>,
+    pub link: Option<String>,
+    pub cache_control: Option<String>,
+    pub body: Bytes,
+}
+
+/// Manages camera path synchronization on the external media relay (ISP).
+#[async_trait]
+pub trait RelaySync: Send + Sync {
+    async fn upsert_camera(&self, camera: &Camera) -> AppResult<()>;
+    async fn remove_camera(&self, camera_id: &str) -> AppResult<()>;
+    async fn sync_all(&self, cameras: &[Camera]) -> AppResult<SyncReport>;
+    async fn health_check(&self) -> bool;
+}
+
+/// Proxies WHEP (WebRTC) and HLS media endpoints through the backend (ISP).
+#[async_trait]
+pub trait RelayProxy: Send + Sync {
+    async fn proxy_whep_offer(
+        &self,
+        path: &str,
+        token: &str,
+        sdp_offer: Bytes,
+    ) -> AppResult<ProxiedResponse>;
+
+    async fn proxy_whep_session(
+        &self,
+        method: Method,
+        path: &str,
+        session_id: &str,
+        token: &str,
+        content_type: Option<String>,
+        body: Bytes,
+    ) -> AppResult<ProxiedResponse>;
+
+    async fn proxy_hls(
+        &self,
+        path: &str,
+        file: &str,
+        raw_query: Option<&str>,
+        token: &str,
+    ) -> AppResult<ProxiedResponse>;
+}
+
+/// Probes an RTSP stream to inspect connectivity, codec, resolution, and FPS (ISP).
+#[async_trait]
+pub trait StreamProber: Send + Sync {
+    async fn probe(&self, rtsp_url: &str) -> AppResult<ProbeResult>;
+}
+
+/// Captures a single JPEG frame snapshot directly from an RTSP stream (ISP).
+#[async_trait]
+pub trait SnapshotCapturer: Send + Sync {
+    async fn capture_jpeg(&self, rtsp_url: &str) -> AppResult<Vec<u8>>;
+}
+
+/// Handles admin authentication, session cookies, and MediaMTX stream authorization.
+pub trait AuthService: Send + Sync {
+    fn verify_admin_password(&self, candidate: &str) -> bool;
+    fn create_session_token(&self) -> AppResult<(String, i64)>;
+    fn verify_session_token(&self, token: &str) -> Option<SessionUser>;
+    fn create_stream_token(&self, path: &str, ttl_secs: u64) -> AppResult<String>;
+    fn verify_stream_token(&self, token: &str, expected_path: &str) -> bool;
+    fn authorize_mediamtx(&self, req: &MediaMtxAuthRequest) -> bool;
+}

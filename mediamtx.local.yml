@@ -1,0 +1,36 @@
+logLevel: info
+logDestinations: [stdout]
+
+# Nonaktifkan protokol ingest yang tidak dibutuhkan
+rtsp: no
+rtmp: no
+srt: no
+
+# Control API (diamankan oleh authHTTPAddress di RustEye)
+api: yes
+apiAddress: :9997
+
+# Autentikasi eksternal via backend RustEye lokal
+authMethod: http
+authHTTPAddress: http://127.0.0.1:8080/api/internal/mediamtx/auth
+
+# HLS Fallback (Low-Latency HLS)
+hls: yes
+hlsAddress: :8888
+hlsVariant: lowLatency
+hlsSegmentCount: 7
+hlsSegmentDuration: 1s
+hlsPartDuration: 200ms
+hlsAllowOrigins: ['*']
+
+# WebRTC / WHEP (Latensi rendah sub-detik)
+webrtc: yes
+webrtcAddress: :8889
+webrtcAllowOrigins: ['*']
+webrtcLocalUDPAddress: :8189
+webrtcLocalTCPAddress: :8189
+webrtcICEServers2:
+  - url: stun:stun.l.google.com:19302
+
+# Daftar path kamera dikelola dinamis oleh RustEye melalui Control API
+paths: {}

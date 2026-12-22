@@ -1,0 +1,33 @@
+services:
+  mediamtx:
+    image: bluenviron/mediamtx:latest
+    container_name: rusteye-mediamtx
+    restart: unless-stopped
+    volumes:
+      - ./mediamtx.yml:/mediamtx.yml:ro
+    environment:
+      # Isi dengan IP LAN/publik server agar WebRTC (ICE) berjalan lancar di HP
+      - MTX_WEBRTCADDITIONALHOSTS=${WEBRTC_ADDITIONAL_HOSTS:-}
+    ports:
+      - "8189:8189/udp"
+      - "8189:8189/tcp"
+
+  rusteye:
+    build: .
+    container_name: rusteye-app
+    restart: unless-stopped
+    depends_on:
+      - mediamtx
+    env_file:
+      - .env
+    environment:
+      - BIND_ADDR=0.0.0.0:8080
+      - DATABASE_URL=sqlite:/app/data/rusteye.db?mode=rwc
+      - MEDIAMTX_API_URL=http://mediamtx:9997
+      - MEDIAMTX_WHEP_URL=http://mediamtx:8889
+      - MEDIAMTX_HLS_URL=http://mediamtx:8888
+      - STATIC_DIR=/app/static
+    volumes:
+      - ./data:/app/data
+    ports:
+      - "${APP_PORT:-8080}:8080"

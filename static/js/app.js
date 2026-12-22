@@ -1,0 +1,880 @@
+window.rustEyeApp = function () {
+  return {
+    // Auth
+    authChecked: false,
+    authenticated: false,
+    showLoginModal: false,
+    loginPassword: "",
+    loginError: "",
+    loginLoading: false,
+
+    // Navigation & Layout
+    activeTab: "live",
+    gridMode: localStorage.getItem("rusteye_grid") || "2x2",
+    selectedGroup: "all",
+    preferMode: localStorage.getItem("rusteye_mode") || "auto",
+    autoReconnect: localStorage.getItem("rusteye_autoreconnect") !== "false",
+
+    // Data
+    cameras: [],
+    presets: [],
+    cameraStates: {},
+    probeResults: {},
+    probingCameraId: null,
+    serverInfo: null,
+    syncingRelay: false,
+
+    // Live players registry (not reactive Proxy issues)
+    _gridPlayers: {},
+    _focusPlayer: null,
+    _tapTracker: {},
+    _touchStartX: 0,
+
+    // Focus / Fullscreen Modal
+    focusCamera: null,
+    focusProfile: "main",
+    focusMuted: true,
+    focusState: { status: "connecting", protocol: "webrtc", profile: "main", detail: "" },
+    capturingSnapshot: false,
+
+    // Camera Form Sheet / Modal
+    showCameraForm: false,
+    editingCameraId: null,
+    savingCamera: false,
+    testingUrl: false,
+    formProbeResult: null,
+    cameraForm: {
+      name: "",
+      group_name: "Rumah",
+      brand: "ezviz",
+      main_stream_url: "",
+      sub_stream_url: "",
+      clear_sub_stream: false,
+      enabled: true,
+      is_public: false,
+    },
+    helperForm: {
+      host: "",
+      port: 554,
+      username: "admin",
+      password: "",
+      channel: 1,
+      custom_main_path: "/stream1",
+      custom_sub_path: "/stream2",
+    },
+
+    // Delete Modal
+    deleteTarget: null,
+    deletingCamera: false,
+
+    // PWA Install
+    installPromptEvent: null,
+
+    // Toasts
+    toasts: [],
+    _toastSeq: 0,
+
+    async init() {
+      this._registerServiceWorker();
+      window.addEventListener("beforeinstallprompt", (e) => {
+        e.preventDefault();
+        this.installPromptEvent = e;
+      });
+      window.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          if (this.focusCamera) this.closeFocus();
+          else if (this.showLoginModal) this.showLoginModal = false;
+          else if (this.showCameraForm) this.closeCameraForm();
+          else if (this.deleteTarget) this.deleteTarget = null;
+        } else if (this.focusCamera && e.key === "ArrowRight") {
+          this.stepFocusCamera(1);
+        } else if (this.focusCamera && e.key === "ArrowLeft") {
+          this.stepFocusCamera(-1);
+        }
+      });
+
+      this.$watch("gridMode", (val) => localStorage.setItem("rusteye_grid", val));
+      this.$watch("preferMode", (val) => {
+        localStorage.setItem("rusteye_mode", val);
+        Object.values(this._gridPlayers).forEach((p) => p.setPreferMode(val));
+        if (this._focusPlayer) this._focusPlayer.setPreferMode(val);
+      });
+      this.$watch("autoReconnect", (val) => {
+        localStorage.setItem("rusteye_autoreconnect", String(val));
+        Object.values(this._gridPlayers).forEach((p) => p.setAutoReconnect(val));
+        if (this._focusPlayer) this._focusPlayer.setAutoReconnect(val);
+      });
+
+      await this.checkAuth();
+    },
+
+    _registerServiceWorker() {
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("/sw.js").catch(() => {});
+      }
+    },
+
+    showToast(message, type = "info") {
+      const id = ++this._toastSeq;
+      this.toasts.push({ id, message, type });
+      setTimeout(() => {
+        this.toasts = this.toasts.filter((t) => t.id !== id);
+      }, 3600);
+    },
+
+    async apiFetch(url, options = {}) {
+      const resp = await fetch(url, {
+        credentials: "same-origin",
+        ...options,
+      });
+      if (resp.status === 401 && url !== "/api/auth/login" && url !== "/api/auth/me") {
+        this.authenticated = false;
+        this.destroyAllGridPlayers();
+        this.closeFocus();
+        throw new Error("Sesi berakhir, silakan login ulang");
+      }
+      return resp;
+    },
+
+    async checkAuth() {
+      try {
+        const resp = await fetch("/api/auth/me", { credentials: "same-origin" });
+        const data = await resp.json();
+        this.authenticated = Boolean(data.authenticated);
+        if (this.authenticated) {
+          await this.loadInitialData();
+        } else {
+          await this.loadPublicView();
+        }
+      } catch (_) {
+        this.authenticated = false;
+        await this.loadPublicView();
+      } finally {
+        this.authChecked = true;
+      }
+    },
+
+    async loadPublicView() {
+      this.activeTab = "live";
+      this.destroyAllGridPlayers();
+      await this.fetchPublicCameras();
+      this.$nextTick(() => this.syncGridPlayers());
+    },
+
+    async fetchPublicCameras() {
+      try {
+        const resp = await fetch("/api/public/cameras", { credentials: "same-origin" });
+        if (!resp.ok) {
+          this.cameras = [];
+          return;
+        }
+        this.cameras = await resp.json();
+        if (this.selectedGroup !== "all" && !this.groups.includes(this.selectedGroup)) {
+          this.selectedGroup = "all";
+        }
+      } catch (_) {
+        this.cameras = [];
+      }
+    },
+
+    openLoginModal() {
+      this.loginError = "";
+      this.loginPassword = "";
+      this.showLoginModal = true;
+      this.$nextTick(() => {
+        const el = document.getElementById("admin-password");
+        if (el) el.focus();
+      });
+    },
+
+    async login() {
+      if (!this.loginPassword.trim()) {
+        this.loginError = "Masukkan password admin terlebih dahulu.";
+        return;
+      }
+      this.loginLoading = true;
+      this.loginError = "";
+      try {
+        const resp = await fetch("/api/auth/login", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ password: this.loginPassword }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          this.loginError = data.error || "Login gagal";
+          return;
+        }
+        this.loginPassword = "";
+        this.showLoginModal = false;
+        this.authenticated = true;
+        this.destroyAllGridPlayers();
+        this.showToast("Berhasil masuk sebagai Admin", "success");
+        await this.loadInitialData();
+      } catch (_) {
+        this.loginError = "Tidak dapat terhubung ke server RustEye.";
+      } finally {
+        this.loginLoading = false;
+      }
+    },
+
+    async logout() {
+      try {
+        await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+      } catch (_) {}
+      this.destroyAllGridPlayers();
+      this.closeFocus();
+      this.authenticated = false;
+      this.serverInfo = null;
+      this.activeTab = "live";
+      this.showToast("Keluar dari mode Admin — kembali ke tampilan publik", "info");
+      await this.loadPublicView();
+    },
+
+    async loadInitialData() {
+      await Promise.all([this.fetchPresets(), this.fetchCameras(), this.fetchServerInfo()]);
+      if (this.activeTab === "live") {
+        this.$nextTick(() => this.syncGridPlayers());
+      }
+    },
+
+    async fetchPresets() {
+      try {
+        const resp = await this.apiFetch("/api/presets");
+        if (resp.ok) {
+          this.presets = await resp.json();
+        }
+      } catch (_) {}
+    },
+
+    async fetchCameras() {
+      try {
+        const resp = await this.apiFetch("/api/cameras");
+        if (!resp.ok) return;
+        const list = await resp.json();
+        this.cameras = list;
+        if (this.selectedGroup !== "all" && !this.groups.includes(this.selectedGroup)) {
+          this.selectedGroup = "all";
+        }
+      } catch (err) {
+        this.showToast(err.message || "Gagal memuat kamera", "error");
+      }
+    },
+
+    async fetchServerInfo() {
+      try {
+        const resp = await this.apiFetch("/api/settings/info");
+        if (resp.ok) {
+          this.serverInfo = await resp.json();
+        }
+      } catch (_) {}
+    },
+
+    get groups() {
+      const set = new Set(this.cameras.map((c) => c.group_name || "Umum"));
+      return Array.from(set).sort((a, b) => a.localeCompare(b));
+    },
+
+    get activeLiveCameras() {
+      return this.cameras.filter((c) => {
+        if (!c.enabled) return false;
+        if (this.selectedGroup === "all") return true;
+        return (c.group_name || "Umum") === this.selectedGroup;
+      });
+    },
+
+    get gridClass() {
+      if (this.gridMode === "1x1") return "grid-cols-1 max-w-4xl mx-auto";
+      if (this.gridMode === "3x3") return "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3";
+      return "grid-cols-1 sm:grid-cols-2";
+    },
+
+    get currentPresetMeta() {
+      return this.presets.find((p) => p.id === this.cameraForm.brand) || this.presets[0] || null;
+    },
+
+    get liveCount() {
+      return this.activeLiveCameras.filter((c) => this.cameraState(c.id).status === "live").length;
+    },
+
+    cameraState(id) {
+      return (
+        this.cameraStates[id] || {
+          status: "connecting",
+          protocol: this.preferMode === "hls" ? "hls" : "webrtc",
+          profile: "sub",
+          detail: "",
+        }
+      );
+    },
+
+    statusLabel(status) {
+      if (status === "live") return "Live";
+      if (status === "reconnecting") return "Reconnecting";
+      if (status === "offline") return "Offline";
+      return "Memuat...";
+    },
+
+    statusDotClass(status) {
+      if (status === "live") return "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.85)]";
+      if (status === "reconnecting" || status === "connecting") return "bg-amber-400 animate-pulse";
+      return "bg-rose-500";
+    },
+
+    statusBadgeClass(status) {
+      if (status === "live") return "bg-emerald-500/20 text-emerald-300 border-emerald-400/30";
+      if (status === "reconnecting" || status === "connecting") {
+        return "bg-amber-500/20 text-amber-200 border-amber-400/30";
+      }
+      return "bg-rose-500/20 text-rose-200 border-rose-400/30";
+    },
+
+    switchTab(tab) {
+      this.activeTab = tab;
+      if (tab === "live") {
+        this.$nextTick(() => this.syncGridPlayers());
+      } else {
+        this.destroyAllGridPlayers();
+        if (tab === "settings") {
+          this.fetchServerInfo();
+        }
+      }
+    },
+
+    selectGroup(group) {
+      this.selectedGroup = group;
+      this.$nextTick(() => this.syncGridPlayers());
+    },
+
+    syncGridPlayers() {
+      if (this.activeTab !== "live") return;
+      const desiredIds = new Set(this.activeLiveCameras.map((c) => c.id));
+
+      // Destroy players no longer visible
+      Object.keys(this._gridPlayers).forEach((id) => {
+        if (!desiredIds.has(id)) {
+          this._gridPlayers[id].destroy();
+          delete this._gridPlayers[id];
+        }
+      });
+
+      // Create missing players
+      this.activeLiveCameras.forEach((cam) => {
+        if (this._gridPlayers[cam.id]) return;
+        const videoEl = document.getElementById(`video-grid-${cam.id}`);
+        if (!videoEl) return;
+
+        const player = new window.RustEyeStreamPlayer(videoEl, cam, {
+          profile: "sub",
+          preferMode: this.preferMode,
+          autoReconnect: this.autoReconnect,
+          onStateChange: (state) => {
+            this.cameraStates = { ...this.cameraStates, [cam.id]: state };
+          },
+        });
+        this._gridPlayers[cam.id] = player;
+        player.start();
+      });
+    },
+
+    destroyAllGridPlayers() {
+      Object.values(this._gridPlayers).forEach((p) => p.destroy());
+      this._gridPlayers = {};
+    },
+
+    reconnectGridCamera(id) {
+      const player = this._gridPlayers[id];
+      if (player) {
+        player.reconnect();
+        this.showToast("Menghubungkan ulang kamera...", "info");
+      }
+    },
+
+    handleCardTap(cam) {
+      // Single tap opens focus/HD view immediately for smooth mobile UX; double-tap also works safely.
+      this.openFocus(cam);
+    },
+
+    openFocus(cam) {
+      this.destroyFocusPlayer();
+      this.focusCamera = cam;
+      this.focusProfile = "main";
+      this.focusMuted = true;
+      this.focusState = {
+        status: "connecting",
+        protocol: this.preferMode === "hls" ? "hls" : "webrtc",
+        profile: "main",
+        detail: "",
+      };
+
+      this.$nextTick(() => {
+        const videoEl = document.getElementById("video-focus-player");
+        if (!videoEl) return;
+        videoEl.muted = this.focusMuted;
+        const player = new window.RustEyeStreamPlayer(videoEl, cam, {
+          profile: this.focusProfile,
+          preferMode: this.preferMode,
+          autoReconnect: this.autoReconnect,
+          onStateChange: (state) => {
+            this.focusState = state;
+          },
+        });
+        this._focusPlayer = player;
+        player.start();
+      });
+    },
+
+    closeFocus() {
+      this.destroyFocusPlayer();
+      this.focusCamera = null;
+      if (document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+      }
+    },
+
+    destroyFocusPlayer() {
+      if (this._focusPlayer) {
+        this._focusPlayer.destroy();
+        this._focusPlayer = null;
+      }
+    },
+
+    toggleFocusProfile() {
+      if (!this.focusCamera || !this.focusCamera.has_sub_stream) return;
+      this.focusProfile = this.focusProfile === "main" ? "sub" : "main";
+      if (this._focusPlayer) {
+        this._focusPlayer.switchProfile(this.focusProfile);
+      }
+    },
+
+    toggleFocusMute() {
+      this.focusMuted = !this.focusMuted;
+      const videoEl = document.getElementById("video-focus-player");
+      if (videoEl) {
+        videoEl.muted = this.focusMuted;
+      }
+    },
+
+    reconnectFocus() {
+      if (this._focusPlayer) {
+        this._focusPlayer.reconnect();
+      }
+    },
+
+    stepFocusCamera(delta) {
+      if (!this.focusCamera) return;
+      const list = this.activeLiveCameras;
+      if (list.length <= 1) return;
+      const idx = list.findIndex((c) => c.id === this.focusCamera.id);
+      if (idx === -1) return;
+      const nextIdx = (idx + delta + list.length) % list.length;
+      this.openFocus(list[nextIdx]);
+    },
+
+    onFocusTouchStart(event) {
+      this._touchStartX = event.changedTouches[0].clientX;
+    },
+
+    onFocusTouchEnd(event) {
+      const dx = event.changedTouches[0].clientX - this._touchStartX;
+      if (Math.abs(dx) > 55) {
+        this.stepFocusCamera(dx < 0 ? 1 : -1);
+      }
+    },
+
+    toggleBrowserFullscreen() {
+      const el = document.getElementById("focus-stage");
+      if (!el) return;
+      if (document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+      } else if (el.requestFullscreen) {
+        el.requestFullscreen().catch(() => {});
+      }
+    },
+
+    async captureSnapshot(cam, useFocusPlayer = false) {
+      if (this.capturingSnapshot) return;
+      this.capturingSnapshot = true;
+      try {
+        const player = useFocusPlayer ? this._focusPlayer : this._gridPlayers[cam.id];
+        let blob;
+        if (player) {
+          blob = await player.captureFrameBlob();
+        } else {
+          const snapUrl = cam.snapshot_url || `/api/cameras/${encodeURIComponent(cam.id)}/snapshot?profile=main`;
+          const resp = await this.apiFetch(snapUrl);
+          if (!resp.ok) throw new Error("Gagal mengambil snapshot");
+          blob = await resp.blob();
+        }
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        const safeName = cam.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "cam";
+        const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+        a.href = url;
+        a.download = `rusteye-${safeName}-${ts}.jpg`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        this.showToast(`Snapshot "${cam.name}" berhasil disimpan`, "success");
+      } catch (err) {
+        this.showToast(err.message || "Gagal mengambil snapshot", "error");
+      } finally {
+        this.capturingSnapshot = false;
+      }
+    },
+
+    // Camera Form & Preset Helper
+    openAddCamera() {
+      this.editingCameraId = null;
+      this.formProbeResult = null;
+      this.cameraForm = {
+        name: "",
+        group_name: this.selectedGroup !== "all" ? this.selectedGroup : "Rumah",
+        brand: "ezviz",
+        main_stream_url: "",
+        sub_stream_url: "",
+        clear_sub_stream: false,
+        enabled: true,
+        is_public: false,
+      };
+      this.helperForm = {
+        host: "",
+        port: 554,
+        username: "admin",
+        password: "",
+        channel: 1,
+        custom_main_path: "/stream1",
+        custom_sub_path: "/stream2",
+      };
+      this.showCameraForm = true;
+    },
+
+    openEditCamera(cam) {
+      this.editingCameraId = cam.id;
+      this.formProbeResult = null;
+      const meta = this.presets.find((p) => p.id === cam.brand);
+      this.cameraForm = {
+        name: cam.name,
+        group_name: cam.group_name,
+        brand: cam.brand,
+        main_stream_url: "",
+        sub_stream_url: "",
+        clear_sub_stream: false,
+        enabled: cam.enabled,
+        is_public: Boolean(cam.is_public),
+      };
+      this.helperForm = {
+        host: "",
+        port: meta ? meta.default_port : 554,
+        username: meta ? meta.default_username : "admin",
+        password: "",
+        channel: 1,
+        custom_main_path: "/stream1",
+        custom_sub_path: "/stream2",
+      };
+      this.showCameraForm = true;
+    },
+
+    closeCameraForm() {
+      this.showCameraForm = false;
+      this.formProbeResult = null;
+    },
+
+    onBrandChange() {
+      const meta = this.currentPresetMeta;
+      if (!meta) return;
+      this.helperForm.port = meta.default_port || 554;
+      this.helperForm.username = meta.default_username;
+    },
+
+    async generatePresetUrls() {
+      if (!this.helperForm.host.trim()) {
+        this.showToast("Isi alamat IP kamera terlebih dahulu", "error");
+        return;
+      }
+      try {
+        const resp = await this.apiFetch("/api/presets/build-url", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            brand: this.cameraForm.brand,
+            host: this.helperForm.host.trim(),
+            port: Number(this.helperForm.port) || 554,
+            username: this.helperForm.username.trim() || null,
+            password: this.helperForm.password || null,
+            channel: Number(this.helperForm.channel) || 1,
+            custom_main_path: this.helperForm.custom_main_path.trim() || null,
+            custom_sub_path: this.helperForm.custom_sub_path.trim() || null,
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          this.showToast(data.error || "Gagal merakit URL RTSP", "error");
+          return;
+        }
+        this.cameraForm.main_stream_url = data.main_stream_url;
+        this.cameraForm.sub_stream_url = data.sub_stream_url || "";
+        this.cameraForm.clear_sub_stream = false;
+        this.showToast("URL RTSP Main & Sub berhasil dirakit", "success");
+      } catch (err) {
+        this.showToast(err.message || "Gagal merakit URL RTSP", "error");
+      }
+    },
+
+    async testFormUrl() {
+      const url = this.cameraForm.main_stream_url.trim();
+      if (!url) {
+        this.showToast("Masukkan atau rakit URL RTSP Main Stream terlebih dahulu", "error");
+        return;
+      }
+      this.testingUrl = true;
+      this.formProbeResult = null;
+      try {
+        const resp = await this.apiFetch("/api/cameras/probe-url", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ rtsp_url: url }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          this.showToast(data.error || "Tes koneksi gagal", "error");
+          return;
+        }
+        this.formProbeResult = data;
+        this.showToast(
+          data.online ? "Kamera ONLINE dan merespons!" : data.error || "Kamera offline",
+          data.online ? "success" : "error"
+        );
+      } catch (err) {
+        this.showToast(err.message || "Tes koneksi gagal", "error");
+      } finally {
+        this.testingUrl = false;
+      }
+    },
+
+    async saveCamera() {
+      if (!this.cameraForm.name.trim()) {
+        this.showToast("Nama kamera wajib diisi", "error");
+        return;
+      }
+      if (!this.editingCameraId && !this.cameraForm.main_stream_url.trim()) {
+        this.showToast("URL RTSP Main Stream wajib diisi", "error");
+        return;
+      }
+
+      this.savingCamera = true;
+      try {
+        const isEdit = Boolean(this.editingCameraId);
+        const url = isEdit
+          ? `/api/cameras/${encodeURIComponent(this.editingCameraId)}`
+          : "/api/cameras";
+        const method = isEdit ? "PUT" : "POST";
+        const payload = isEdit
+          ? {
+              name: this.cameraForm.name.trim(),
+              group_name: this.cameraForm.group_name.trim() || "Umum",
+              brand: this.cameraForm.brand,
+              main_stream_url: this.cameraForm.main_stream_url.trim() || null,
+              sub_stream_url: this.cameraForm.sub_stream_url.trim() || null,
+              clear_sub_stream: this.cameraForm.clear_sub_stream,
+              enabled: this.cameraForm.enabled,
+              is_public: this.cameraForm.is_public,
+            }
+          : {
+              name: this.cameraForm.name.trim(),
+              group_name: this.cameraForm.group_name.trim() || "Umum",
+              brand: this.cameraForm.brand,
+              main_stream_url: this.cameraForm.main_stream_url.trim(),
+              sub_stream_url: this.cameraForm.sub_stream_url.trim() || null,
+              enabled: this.cameraForm.enabled,
+              is_public: this.cameraForm.is_public,
+            };
+
+        const resp = await this.apiFetch(url, {
+          method,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          this.showToast(data.error || "Gagal menyimpan kamera", "error");
+          return;
+        }
+
+        if (data.relay_warning) {
+          this.showToast(data.relay_warning, "warning");
+        } else {
+          this.showToast(isEdit ? "Kamera berhasil diperbarui" : "Kamera berhasil ditambahkan", "success");
+        }
+
+        this.closeCameraForm();
+        await this.fetchCameras();
+        if (this.activeTab === "live") {
+          this.destroyAllGridPlayers();
+          this.$nextTick(() => this.syncGridPlayers());
+        }
+      } catch (err) {
+        this.showToast(err.message || "Gagal menyimpan kamera", "error");
+      } finally {
+        this.savingCamera = false;
+      }
+    },
+
+    async probeCamera(cam) {
+      this.probingCameraId = cam.id;
+      try {
+        const resp = await this.apiFetch(`/api/cameras/${encodeURIComponent(cam.id)}/probe?profile=main`, {
+          method: "POST",
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          this.showToast(data.error || "Tes koneksi gagal", "error");
+          return;
+        }
+        this.probeResults = { ...this.probeResults, [cam.id]: data };
+        if (data.online) {
+          const res = data.width && data.height ? `${data.width}x${data.height}` : "OK";
+          this.showToast(`${cam.name}: ONLINE (${res}, ${data.video_codec || "?"})`, "success");
+        } else {
+          this.showToast(`${cam.name}: ${data.error || "Offline"}`, "error");
+        }
+      } catch (err) {
+        this.showToast(err.message || "Tes koneksi gagal", "error");
+      } finally {
+        this.probingCameraId = null;
+      }
+    },
+
+    async toggleCameraEnabled(cam) {
+      try {
+        const resp = await this.apiFetch(`/api/cameras/${encodeURIComponent(cam.id)}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: !cam.enabled }),
+        });
+        if (!resp.ok) {
+          const data = await resp.json().catch(() => ({}));
+          this.showToast(data.error || "Gagal mengubah status kamera", "error");
+          return;
+        }
+        await this.fetchCameras();
+        this.showToast(
+          !cam.enabled ? `"${cam.name}" diaktifkan` : `"${cam.name}" dinonaktifkan`,
+          "info"
+        );
+      } catch (err) {
+        this.showToast(err.message || "Gagal mengubah status kamera", "error");
+      }
+    },
+
+    async toggleCameraPublic(cam) {
+      try {
+        const nextPublic = !cam.is_public;
+        const resp = await this.apiFetch(`/api/cameras/${encodeURIComponent(cam.id)}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ is_public: nextPublic }),
+        });
+        if (!resp.ok) {
+          const data = await resp.json().catch(() => ({}));
+          this.showToast(data.error || "Gagal mengubah akses publik kamera", "error");
+          return;
+        }
+        await this.fetchCameras();
+        this.showToast(
+          nextPublic
+            ? `"${cam.name}" sekarang tampil di halaman publik tanpa login`
+            : `"${cam.name}" diubah menjadi privat (khusus admin)`,
+          nextPublic ? "success" : "info"
+        );
+      } catch (err) {
+        this.showToast(err.message || "Gagal mengubah akses publik kamera", "error");
+      }
+    },
+
+    async confirmDeleteCamera() {
+      if (!this.deleteTarget) return;
+      this.deletingCamera = true;
+      try {
+        const cam = this.deleteTarget;
+        const resp = await this.apiFetch(`/api/cameras/${encodeURIComponent(cam.id)}`, {
+          method: "DELETE",
+        });
+        if (!resp.ok && resp.status !== 204) {
+          const data = await resp.json().catch(() => ({}));
+          this.showToast(data.error || "Gagal menghapus kamera", "error");
+          return;
+        }
+        if (this._gridPlayers[cam.id]) {
+          this._gridPlayers[cam.id].destroy();
+          delete this._gridPlayers[cam.id];
+        }
+        this.deleteTarget = null;
+        await this.fetchCameras();
+        this.showToast(`Kamera "${cam.name}" dihapus`, "success");
+      } catch (err) {
+        this.showToast(err.message || "Gagal menghapus kamera", "error");
+      } finally {
+        this.deletingCamera = false;
+      }
+    },
+
+    async syncRelay() {
+      this.syncingRelay = true;
+      try {
+        const resp = await this.apiFetch("/api/cameras/sync", { method: "POST" });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          this.showToast(data.error || "Gagal sinkronisasi ke MediaMTX", "error");
+          return;
+        }
+        await this.fetchServerInfo();
+        if (data.errors && data.errors.length > 0) {
+          this.showToast(`Sinkron sebagian: ${data.synced} ok, ${data.errors.length} gagal`, "warning");
+        } else {
+          this.showToast(`Sinkronisasi selesai (${data.synced} kamera aktif)`, "success");
+        }
+      } catch (err) {
+        this.showToast(err.message || "Gagal sinkronisasi ke MediaMTX", "error");
+      } finally {
+        this.syncingRelay = false;
+      }
+    },
+
+    async installPwa() {
+      if (!this.installPromptEvent) return;
+      this.installPromptEvent.prompt();
+      const choice = await this.installPromptEvent.userChoice;
+      if (choice.outcome === "accepted") {
+        this.showToast("RustEye siap dipasang di layar utama!", "success");
+      }
+      this.installPromptEvent = null;
+    },
+
+    editingCameraMaskedMain() {
+      if (!this.editingCameraId) return "";
+      const cam = this.cameras.find((c) => c.id === this.editingCameraId);
+      return cam ? cam.main_stream_masked : "";
+    },
+
+    editingCameraMaskedSub() {
+      if (!this.editingCameraId) return "";
+      const cam = this.cameras.find((c) => c.id === this.editingCameraId);
+      return cam && cam.sub_stream_masked ? cam.sub_stream_masked : "";
+    },
+
+    formatProbeSummary(res) {
+      if (!res) return "";
+      if (!res.online) return res.error || "Offline";
+      const parts = [];
+      if (res.width && res.height) parts.push(`${res.width}×${res.height}`);
+      if (res.fps) parts.push(`${res.fps} FPS`);
+      if (res.video_codec) parts.push(res.video_codec.toUpperCase());
+      if (res.audio_codec) parts.push(`Audio ${res.audio_codec.toUpperCase()}`);
+      parts.push(`${res.latency_ms}ms`);
+      return parts.join(" • ");
+    },
+  };
+};

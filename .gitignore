@@ -1,0 +1,14 @@
+# Build artifacts & local binaries
+/target
+/bin
+
+# Local secrets & runtime data
+.env
+/data
+
+# Auto-generated TLS certificates (MediaMTX MoQ)
+auto.crt
+auto.key
+
+# OS files
+.DS_Store
