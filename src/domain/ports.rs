@@ -75,10 +75,20 @@ pub trait StreamProber: Send + Sync {
     async fn probe(&self, rtsp_url: &str) -> AppResult<ProbeResult>;
 }
 
-/// Captures a single JPEG frame snapshot directly from an RTSP stream (ISP).
+/// Captures JPEG frame(s) from a stream (ISP).
 #[async_trait]
 pub trait SnapshotCapturer: Send + Sync {
     async fn capture_jpeg(&self, rtsp_url: &str) -> AppResult<Vec<u8>>;
+    async fn capture_burst_jpegs(
+        &self,
+        stream_url: &str,
+        max_frames: u8,
+        fps: f32,
+    ) -> AppResult<Vec<Vec<u8>>> {
+        let _ = (max_frames, fps);
+        let single = self.capture_jpeg(stream_url).await?;
+        Ok(vec![single])
+    }
 }
 
 /// Generates a lightweight JPEG thumbnail image from a recorded video file (ISP).

@@ -114,18 +114,36 @@ impl PlateService {
         })
     }
 
-    pub async fn scan_camera_frame(
+    /// Evaluates a burst of frames and persists the Best-Shot per unique plate number.
+    pub async fn scan_camera_frames(
         &self,
         camera: &Camera,
-        frame_bytes: &[u8],
+        frames: &[Vec<u8>],
     ) -> AppResult<Vec<PlateEventResponse>> {
-        let detection = self
-            .detector
-            .detect_plates_for_camera(&camera.id, frame_bytes, true)
-            .await?;
-        self.record_scan_timestamp().await;
+        let mut best_by_plate: HashMap<String, (DetectedPlate, PlateDetectionOutput)> =
+            HashMap::new();
 
-        if detection.plates.is_empty() {
+        for frame_bytes in frames {
+            let detection = self
+                .detector
+                .detect_plates_for_camera(&camera.id, frame_bytes, true)
+                .await?;
+            self.record_scan_timestamp().await;
+            for plate in &detection.plates {
+                let replace = match best_by_plate.get(&plate.plate_number) {
+                    None => true,
+                    Some((prev, _)) => plate.confidence > prev.confidence,
+                };
+                if replace {
+                    best_by_plate.insert(
+                        plate.plate_number.clone(),
+                        (plate.clone(), detection.clone()),
+                    );
+                }
+            }
+        }
+
+        if best_by_plate.is_empty() {
             return Ok(Vec::new());
         }
 
@@ -133,11 +151,11 @@ impl PlateService {
         let now = Instant::now();
         let mut saved_events = Vec::new();
 
-        for plate in &detection.plates {
+        for (plate_number, (plate, detection)) in best_by_plate {
             let should_save = {
                 let mut map = self.recent_plates.lock().await;
                 map.retain(|_, ts| now.duration_since(*ts) < cooldown);
-                let key = (camera.id.clone(), plate.plate_number.clone());
+                let key = (camera.id.clone(), plate_number);
                 if map.contains_key(&key) {
                     false
                 } else {
@@ -146,7 +164,7 @@ impl PlateService {
                 }
             };
             if should_save {
-                let saved = self.persist_plate(camera, plate, &detection).await?;
+                let saved = self.persist_plate(camera, &plate, &detection).await?;
                 saved_events.push(saved);
             }
         }

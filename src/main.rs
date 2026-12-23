@@ -171,7 +171,7 @@ async fn main() {
     ));
 
     let state = AppState {
-        auth_service,
+        auth_service: auth_service.clone(),
         camera_service: camera_service.clone(),
         stream_service,
         recording_service: recording_service.clone(),
@@ -183,10 +183,13 @@ async fn main() {
         session_ttl_secs: config.session_ttl_secs,
     };
 
-    // Unified parallel per-camera AI worker: captures 1 shared snapshot per camera
-    // and runs face detection and/or license plate detection without opening duplicate RTSP streams.
+    // Unified parallel per-camera AI worker: captures a 3-frame burst (3 FPS)
+    // preferring local MediaMTX HLS when recording is active (0 extra RTSP connections)
+    // and runs Best-Shot face + license plate detection.
     let ai_worker_reader = camera_reader;
     let ai_snapshot = snapshot_capturer;
+    let ai_auth = auth_service;
+    let ai_hls_base = config.mediamtx_hls_url.trim_end_matches('/').to_string();
     tokio::spawn(async move {
         let mut last_face_checked: HashMap<String, Instant> = HashMap::new();
         let mut last_plate_checked: HashMap<String, Instant> = HashMap::new();
@@ -245,13 +248,38 @@ async fn main() {
                 let f_svc = face_service.clone();
                 let p_svc = plate_service.clone();
                 let flight = in_flight.clone();
+                let auth = ai_auth.clone();
+                let hls_base = ai_hls_base.clone();
                 tokio::spawn(async move {
                     let cam_id = cam.id.clone();
-                    let url = cam.stream_url_for(StreamProfile::Main);
-                    match snap.capture_jpeg(url).await {
-                        Ok(frame_bytes) => {
+                    let burst_count: u8 = if plate_due { 3 } else { 1 };
+                    let burst_fps: f32 = 3.0;
+
+                    // Prefer local MediaMTX HLS when recording is active to avoid extra RTSP sessions
+                    let frames_res = if cam.record_enabled {
+                        let path = cam.main_path_name();
+                        if let Ok(token) = auth.create_stream_token(&path, 60) {
+                            let hls_url = format!("{hls_base}/{path}/index.m3u8?token={token}");
+                            match snap.capture_burst_jpegs(&hls_url, burst_count, burst_fps).await {
+                                Ok(frames) => Ok(frames),
+                                Err(_) => {
+                                    let rtsp = cam.stream_url_for(StreamProfile::Main);
+                                    snap.capture_burst_jpegs(rtsp, burst_count, burst_fps).await
+                                }
+                            }
+                        } else {
+                            let rtsp = cam.stream_url_for(StreamProfile::Main);
+                            snap.capture_burst_jpegs(rtsp, burst_count, burst_fps).await
+                        }
+                    } else {
+                        let rtsp = cam.stream_url_for(StreamProfile::Main);
+                        snap.capture_burst_jpegs(rtsp, burst_count, burst_fps).await
+                    };
+
+                    match frames_res {
+                        Ok(frames) => {
                             if face_due {
-                                match f_svc.scan_camera_frame(&cam, &frame_bytes).await {
+                                match f_svc.scan_camera_frames(&cam, &frames).await {
                                     Ok(Some(ev)) => {
                                         info!(
                                             camera = %cam.name,
@@ -267,7 +295,7 @@ async fn main() {
                                 }
                             }
                             if plate_due {
-                                match p_svc.scan_camera_frame(&cam, &frame_bytes).await {
+                                match p_svc.scan_camera_frames(&cam, &frames).await {
                                     Ok(events) => {
                                         for ev in events {
                                             info!(

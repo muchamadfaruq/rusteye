@@ -7,8 +7,8 @@ use tracing::warn;
 use uuid::Uuid;
 
 use crate::domain::{
-    Camera, FaceDetector, FaceEvent, FaceEventResponse, FaceImageStore, FaceScanResponse,
-    FaceStatsResponse, SnapshotCapturer, StreamProfile,
+    Camera, FaceDetectionOutput, FaceDetector, FaceEvent, FaceEventResponse, FaceImageStore,
+    FaceScanResponse, FaceStatsResponse, SnapshotCapturer, StreamProfile,
 };
 use crate::error::{AppError, AppResult};
 use crate::repositories::{CameraReader, FaceEventRepository};
@@ -108,26 +108,43 @@ impl FaceService {
         })
     }
 
-    pub async fn scan_camera_frame(
+    /// Evaluates a burst of frames and persists the single Best-Shot (highest confidence).
+    pub async fn scan_camera_frames(
         &self,
         camera: &Camera,
-        frame_bytes: &[u8],
+        frames: &[Vec<u8>],
     ) -> AppResult<Option<FaceEventResponse>> {
-        let detection = self
-            .detector
-            .detect_faces_for_camera(&camera.id, frame_bytes, true)
-            .await?;
-        self.record_scan_timestamp().await;
+        let mut best: Option<FaceDetectionOutput> = None;
+        let mut best_score = -1.0f32;
+
+        for frame_bytes in frames {
+            let detection = self
+                .detector
+                .detect_faces_for_camera(&camera.id, frame_bytes, true)
+                .await?;
+            self.record_scan_timestamp().await;
+            if let Some(top) = detection.faces.first() {
+                if top.score > best_score {
+                    best_score = top.score;
+                    best = Some(detection);
+                }
+            }
+        }
 
         let cooldown = Duration::from_secs(camera.face_detect_cooldown_secs.max(3));
+        let empty = Vec::new();
+        let faces_slice = best.as_ref().map(|d| d.faces.as_slice()).unwrap_or(&empty);
         let should_save = {
             let mut tracker = self.cooldown_tracker.lock().await;
-            tracker.evaluate(&camera.id, &detection.faces, cooldown, Instant::now())
+            tracker.evaluate(&camera.id, faces_slice, cooldown, Instant::now())
         };
         if !should_save {
             return Ok(None);
         }
 
+        let Some(detection) = best else {
+            return Ok(None);
+        };
         let saved = self.persist_detection(camera, &detection).await?;
         Ok(Some(saved))
     }

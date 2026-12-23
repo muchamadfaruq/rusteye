@@ -270,6 +270,86 @@ impl SnapshotCapturer for FfmpegRunner {
 
         Ok(output.stdout)
     }
+
+    async fn capture_burst_jpegs(
+        &self,
+        stream_url: &str,
+        max_frames: u8,
+        fps: f32,
+    ) -> AppResult<Vec<Vec<u8>>> {
+        let count = max_frames.clamp(1, 5);
+        if count == 1 {
+            return Ok(vec![self.capture_jpeg(stream_url).await?]);
+        }
+
+        let is_http = stream_url.starts_with("http://") || stream_url.starts_with("https://");
+        let valid_url = if is_http {
+            stream_url.to_string()
+        } else {
+            validate_rtsp_url(stream_url)?
+        };
+
+        let fps_arg = format!("fps={:.1}", fps.clamp(1.0, 5.0));
+        let count_arg = count.to_string();
+
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args(["-v", "error"]);
+        if !is_http {
+            cmd.args(["-rtsp_transport", "tcp"]);
+        }
+        cmd.args(["-i", &valid_url, "-vf", &fps_arg, "-frames:v", &count_arg])
+            .args(["-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "4", "-"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        let output = match timeout(self.snapshot_timeout + Duration::from_secs(3), cmd.output()).await
+        {
+            Ok(Ok(out)) => out,
+            Ok(Err(e)) => {
+                return Err(AppError::Internal(format!(
+                    "Gagal menjalankan ffmpeg burst capture: {e}"
+                )));
+            }
+            Err(_) => {
+                return Err(AppError::BadGateway(
+                    "Pengambilan burst frame AI timeout.".to_string(),
+                ));
+            }
+        };
+
+        let frames = split_mjpeg_frames(&output.stdout);
+        if frames.is_empty() {
+            return Err(AppError::BadGateway(
+                "Tidak ada frame JPEG yang berhasil diambil.".to_string(),
+            ));
+        }
+        Ok(frames)
+    }
+}
+
+/// Splits concatenated MJPEG stream bytes into individual JPEG frames (`FF D8 .. FF D9`).
+fn split_mjpeg_frames(data: &[u8]) -> Vec<Vec<u8>> {
+    let mut frames = Vec::new();
+    let mut i = 0;
+    while i + 1 < data.len() {
+        if data[i] == 0xFF && data[i + 1] == 0xD8 {
+            let start = i;
+            i += 2;
+            while i + 1 < data.len() {
+                if data[i] == 0xFF && data[i + 1] == 0xD9 {
+                    frames.push(data[start..=i + 1].to_vec());
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    frames
 }
 
 #[async_trait]
@@ -397,6 +477,20 @@ impl ClipExporter for FfmpegRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splits_concatenated_mjpeg_frames_cleanly() {
+        let f1 = [0xFF, 0xD8, 0x01, 0x02, 0xFF, 0xD9];
+        let f2 = [0xFF, 0xD8, 0x03, 0x04, 0x05, 0xFF, 0xD9];
+        let mut combined = Vec::new();
+        combined.extend_from_slice(&f1);
+        combined.extend_from_slice(&f2);
+
+        let split = split_mjpeg_frames(&combined);
+        assert_eq!(split.len(), 2);
+        assert_eq!(split[0], f1);
+        assert_eq!(split[1], f2);
+    }
 
     #[test]
     fn parses_rational_and_decimal_fps() {
