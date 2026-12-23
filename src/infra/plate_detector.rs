@@ -194,6 +194,19 @@ impl PlateDetector for OpenCvPlateDetector {
         if !self.script_path.is_file() {
             return false;
         }
+        let has_onnx_ocr = std::path::Path::new("models/plate_ocr_cct_global.onnx").is_file();
+        if has_onnx_ocr {
+            let check = Command::new("python3")
+                .args(["-c", "import cv2"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            return matches!(
+                timeout(Duration::from_secs(4), check).await,
+                Ok(Ok(status)) if status.success()
+            );
+        }
         let check = Command::new("tesseract")
             .arg("--version")
             .stdin(Stdio::null())
