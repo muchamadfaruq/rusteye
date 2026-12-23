@@ -75,7 +75,6 @@ impl RecordingService {
         let mut summaries = Vec::with_capacity(cameras.len());
 
         for cam in cameras {
-            let _ = self.sync_camera_index(&cam.id).await;
             let (used_bytes, segment_count) = self
                 .segment_repo
                 .camera_storage_stats(&cam.id)
