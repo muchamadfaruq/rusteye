@@ -18,14 +18,16 @@ use tracing_subscriber::EnvFilter;
 
 use crate::config::AppConfig;
 use crate::domain::{
-    AuthService, BrandPresetRegistry, FaceDetector, FaceImageStore, RecordingStore, RelayProxy,
-    RelaySync, SnapshotCapturer, StreamProber,
+    AuthService, BrandPresetRegistry, ClipExporter, FaceDetector, FaceImageStore, RecordingStore,
+    RelayProxy, RelaySync, SnapshotCapturer, StreamProber, ThumbnailGenerator,
 };
 use crate::infra::{
     FfmpegRunner, FsFaceImageStore, FsRecordingStore, MediaMtxClient, OpenCvFaceDetector,
     SqliteCameraRepository,
 };
-use crate::repositories::{CameraReader, CameraWriter, FaceEventRepository};
+use crate::repositories::{
+    CameraReader, CameraWriter, FaceEventRepository, RecordingSegmentRepository,
+};
 use crate::routes::build_router;
 use crate::services::{
     CameraService, FaceService, HmacAuthService, LoginRateLimiter, RecordingService, StreamService,
@@ -66,6 +68,7 @@ async fn main() {
     };
     let camera_reader: Arc<dyn CameraReader> = sqlite_repo.clone();
     let camera_writer: Arc<dyn CameraWriter> = sqlite_repo.clone();
+    let recording_repo: Arc<dyn RecordingSegmentRepository> = sqlite_repo.clone();
     let face_repo: Arc<dyn FaceEventRepository> = sqlite_repo;
 
     let mediamtx = Arc::new(MediaMtxClient::new(
@@ -82,7 +85,9 @@ async fn main() {
         config.snapshot_timeout_secs,
     ));
     let stream_prober: Arc<dyn StreamProber> = ffmpeg.clone();
-    let snapshot_capturer: Arc<dyn SnapshotCapturer> = ffmpeg;
+    let snapshot_capturer: Arc<dyn SnapshotCapturer> = ffmpeg.clone();
+    let thumbnail_gen: Arc<dyn ThumbnailGenerator> = ffmpeg.clone();
+    let clip_exporter: Arc<dyn ClipExporter> = ffmpeg;
 
     let auth_service: Arc<dyn AuthService> = Arc::new(HmacAuthService::new(
         &config.admin_password,
@@ -116,7 +121,13 @@ async fn main() {
                 std::process::exit(1);
             }
         };
-    let recording_service = Arc::new(RecordingService::new(camera_reader.clone(), recording_store));
+    let recording_service = Arc::new(RecordingService::new(
+        camera_reader.clone(),
+        recording_repo,
+        recording_store,
+        thumbnail_gen,
+        clip_exporter,
+    ));
 
     let face_detector: Arc<dyn FaceDetector> = Arc::new(OpenCvFaceDetector::new(
         &config.face_script_path,

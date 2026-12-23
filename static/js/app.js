@@ -31,6 +31,8 @@ window.rustEyeApp = function () {
     loadingRecordings: false,
     activeRecording: null,
     cleaningRecordings: false,
+    recFilterFrom: "",
+    recFilterTo: "",
 
     // Face Detection & History
     faceEvents: [],
@@ -991,7 +993,18 @@ window.rustEyeApp = function () {
       }
       this.loadingRecordings = true;
       try {
-        const resp = await this.apiFetch(`/api/recordings/${encodeURIComponent(cameraId)}`);
+        const params = new URLSearchParams();
+        if (this.recFilterFrom) {
+          const d = new Date(this.recFilterFrom);
+          if (!Number.isNaN(d.getTime())) params.set("from", d.toISOString());
+        }
+        if (this.recFilterTo) {
+          const d = new Date(this.recFilterTo);
+          if (!Number.isNaN(d.getTime())) params.set("to", d.toISOString());
+        }
+        const qs = params.toString();
+        const url = `/api/recordings/${encodeURIComponent(cameraId)}${qs ? `?${qs}` : ""}`;
+        const resp = await this.apiFetch(url);
         if (resp.ok) {
           this.recordings = await resp.json();
         } else {
@@ -1004,21 +1017,182 @@ window.rustEyeApp = function () {
       }
     },
 
-    playRecording(seg) {
+    async resetRecordingFilter() {
+      this.recFilterFrom = "";
+      this.recFilterTo = "";
+      if (this.selectedRecCameraId) {
+        await this.fetchCameraRecordings(this.selectedRecCameraId);
+      }
+    },
+
+    formatDuration(secs) {
+      const s = Math.max(0, Math.round(Number(secs) || 0));
+      if (s < 60) return `${s} dtk`;
+      const m = Math.floor(s / 60);
+      const rem = s % 60;
+      return rem > 0 ? `${m} mnt ${rem} dtk` : `${m} mnt`;
+    },
+
+    playRecording(seg, seekSecs = 0) {
       this.activeRecording = seg;
       this.$nextTick(() => {
         const vid = document.getElementById("recording-player");
-        if (vid) {
-          vid.load();
+        if (!vid) return;
+        const targetTime = Math.max(0, Number(seekSecs) || 0);
+        const startPlayback = () => {
+          if (targetTime > 0 && Number.isFinite(vid.duration)) {
+            vid.currentTime = Math.min(targetTime, Math.max(0, vid.duration - 0.5));
+          } else if (targetTime > 0) {
+            vid.currentTime = targetTime;
+          }
           vid.play().catch(() => {});
-        }
+        };
+        vid.onloadedmetadata = () => {
+          vid.onloadedmetadata = null;
+          startPlayback();
+        };
+        vid.load();
       });
+    },
+
+    hasAdjacentRecording(step) {
+      if (!this.activeRecording || !this.recordings.length) return false;
+      const idx = this.recordings.findIndex((r) => r.filename === this.activeRecording.filename);
+      if (idx === -1) return false;
+      const nextIdx = idx + step;
+      return nextIdx >= 0 && nextIdx < this.recordings.length;
+    },
+
+    playAdjacentRecording(step) {
+      if (!this.hasAdjacentRecording(step)) return;
+      const idx = this.recordings.findIndex((r) => r.filename === this.activeRecording.filename);
+      this.playRecording(this.recordings[idx + step], 0);
+    },
+
+    async jumpToFaceEventRecording(ev) {
+      if (!ev) return;
+      try {
+        const qs = new URLSearchParams({ timestamp: ev.detected_at }).toString();
+        const resp = await this.apiFetch(
+          `/api/recordings/locate/${encodeURIComponent(ev.camera_id)}?${qs}`
+        );
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          this.showToast(
+            data.error || "Rekaman video untuk waktu kejadian ini tidak ditemukan",
+            "error"
+          );
+          return;
+        }
+        this.activeFaceEvent = null;
+        this.activeTab = "recordings";
+        localStorage.setItem("rusteye_active_tab", "recordings");
+        this.selectedRecCameraId = ev.camera_id;
+        this.recFilterFrom = "";
+        this.recFilterTo = "";
+        await Promise.all([
+          this.fetchStorageSummaries(),
+          this.fetchCameraRecordings(ev.camera_id),
+        ]);
+        this.playRecording(data.segment, data.preroll_secs);
+        this.showToast(
+          `Melompat ke detik ke-${Math.round(data.preroll_secs)} (5 dtk sebelum kejadian)`,
+          "success"
+        );
+      } catch (err) {
+        this.showToast(err.message || "Gagal mencari rekaman kejadian", "error");
+      }
+    },
+
+    exportCurrentClip() {
+      if (!this.activeRecording) return;
+      const vid = document.getElementById("recording-player");
+      const current = vid && Number.isFinite(vid.currentTime) ? vid.currentTime : 0;
+      const start = Math.max(0, current - 30);
+      const encodedPath = this.activeRecording.filename
+        .split("/")
+        .map((part) => encodeURIComponent(part))
+        .join("/");
+      const qs = new URLSearchParams({
+        start: start.toFixed(1),
+        duration: "60",
+      }).toString();
+      const url = `/api/recordings/clip/${encodeURIComponent(this.activeRecording.camera_id)}/${encodedPath}?${qs}`;
+      this.showToast("Menyiapkan potongan klip 60 detik...", "info");
+      window.location.href = url;
+    },
+
+    async exportFaceEventClip(ev) {
+      if (!ev) return;
+      try {
+        const qs = new URLSearchParams({ timestamp: ev.detected_at }).toString();
+        const resp = await this.apiFetch(
+          `/api/recordings/locate/${encodeURIComponent(ev.camera_id)}?${qs}`
+        );
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          this.showToast(
+            data.error || "Rekaman video untuk waktu kejadian ini tidak ditemukan",
+            "error"
+          );
+          return;
+        }
+        const start = Math.max(0, (Number(data.offset_secs) || 0) - 30);
+        const encodedPath = data.segment.filename
+          .split("/")
+          .map((part) => encodeURIComponent(part))
+          .join("/");
+        const clipQs = new URLSearchParams({
+          start: start.toFixed(1),
+          duration: "60",
+        }).toString();
+        this.showToast("Mengunduh klip kejadian (±30 detik)...", "success");
+        window.location.href = `/api/recordings/clip/${encodeURIComponent(ev.camera_id)}/${encodedPath}?${clipQs}`;
+      } catch (err) {
+        this.showToast(err.message || "Gagal mengunduh klip kejadian", "error");
+      }
+    },
+
+    async togglePinRecording(seg) {
+      try {
+        const encodedPath = seg.filename
+          .split("/")
+          .map((part) => encodeURIComponent(part))
+          .join("/");
+        const nextPinned = !seg.is_pinned;
+        const resp = await this.apiFetch(
+          `/api/recordings/pin/${encodeURIComponent(seg.camera_id)}/${encodedPath}`,
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ pinned: nextPinned }),
+          }
+        );
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          this.showToast(data.error || "Gagal mengubah status kunci rekaman", "error");
+          return;
+        }
+        seg.is_pinned = !!data.is_pinned;
+        this.showToast(
+          seg.is_pinned
+            ? "Rekaman dikunci (aman dari auto-hapus)"
+            : "Kunci rekaman dilepas",
+          "success"
+        );
+      } catch (err) {
+        this.showToast(err.message || "Gagal mengubah status kunci rekaman", "error");
+      }
     },
 
     async deleteRecordingSegment(seg) {
       try {
+        const encodedPath = seg.filename
+          .split("/")
+          .map((part) => encodeURIComponent(part))
+          .join("/");
         const resp = await this.apiFetch(
-          `/api/recordings/${encodeURIComponent(seg.camera_id)}/${encodeURIComponent(seg.filename)}`,
+          `/api/recordings/${encodeURIComponent(seg.camera_id)}/${encodedPath}`,
           { method: "DELETE" }
         );
         if (!resp.ok) {

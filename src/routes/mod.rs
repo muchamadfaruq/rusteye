@@ -82,11 +82,27 @@ pub fn build_router(state: AppState, static_dir: &str) -> Router {
             post(handlers::recordings::cleanup_recordings),
         )
         .route(
+            "/api/recordings/locate/{camera_id}",
+            get(handlers::recordings::locate_recording),
+        )
+        .route(
+            "/api/recordings/thumb/{camera_id}/{*filename}",
+            get(handlers::recordings::serve_recording_thumbnail),
+        )
+        .route(
+            "/api/recordings/pin/{camera_id}/{*filename}",
+            patch(handlers::recordings::toggle_pin_recording),
+        )
+        .route(
+            "/api/recordings/clip/{camera_id}/{*filename}",
+            get(handlers::recordings::export_recording_clip),
+        )
+        .route(
             "/api/recordings/{camera_id}",
             get(handlers::recordings::list_recordings),
         )
         .route(
-            "/api/recordings/{camera_id}/{filename}",
+            "/api/recordings/{camera_id}/{*filename}",
             get(handlers::recordings::stream_recording)
                 .delete(handlers::recordings::delete_recording),
         )
@@ -160,9 +176,9 @@ mod tests {
 
     use super::*;
     use crate::domain::{
-        BrandPresetRegistry, Camera, CleanupReport, FaceDetectionOutput, FaceDetector,
-        FaceImageStore, ProbeResult, ProxiedResponse, RecordingStore, RelayProxy, RelaySync,
-        SnapshotCapturer, StoredSegment, StreamProber, SyncReport,
+        BrandPresetRegistry, Camera, CleanupReport, ClipExporter, FaceDetectionOutput,
+        FaceDetector, FaceImageStore, ProbeResult, ProxiedResponse, RecordingStore, RelayProxy,
+        RelaySync, SnapshotCapturer, StoredSegment, StreamProber, SyncReport, ThumbnailGenerator,
     };
     use crate::error::{AppError, AppResult};
     use crate::infra::SqliteCameraRepository;
@@ -273,6 +289,29 @@ mod tests {
         }
     }
 
+    #[async_trait]
+    impl ThumbnailGenerator for MockMediaTool {
+        async fn generate_thumbnail(
+            &self,
+            _video_path: &std::path::Path,
+            _output_path: &std::path::Path,
+        ) -> AppResult<()> {
+            Ok(())
+        }
+    }
+
+    #[async_trait]
+    impl ClipExporter for MockMediaTool {
+        async fn export_clip(
+            &self,
+            _video_path: &std::path::Path,
+            _start_secs: f64,
+            _duration_secs: f64,
+        ) -> AppResult<Vec<u8>> {
+            Ok(vec![0u8; 16])
+        }
+    }
+
     struct MockRecordingStore;
 
     #[async_trait]
@@ -294,6 +333,7 @@ mod tests {
             &self,
             _camera_id: &str,
             _max_bytes: u64,
+            _pinned_filenames: &std::collections::HashSet<String>,
         ) -> AppResult<CleanupReport> {
             Ok(CleanupReport::default())
         }
@@ -366,7 +406,13 @@ mod tests {
             media.clone(),
             auth.clone(),
         ));
-        let recording_service = Arc::new(RecordingService::new(repo.clone(), rec_store));
+        let recording_service = Arc::new(RecordingService::new(
+            repo.clone(),
+            repo.clone(),
+            rec_store,
+            media.clone(),
+            media.clone(),
+        ));
         let face_service = Arc::new(FaceService::new(
             repo.clone(),
             repo,

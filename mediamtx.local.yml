@@ -34,7 +34,7 @@ webrtcICEServers2:
 
 # Default rekaman per-kamera (diaktifkan dinamis per kamera dari dashboard RustEye)
 pathDefaults:
-  recordPath: ./recordings/%path/%Y-%m-%d_%H-%M-%S-%f
+  recordPath: ./recordings/%path/%Y-%m-%d/%H-%M-%S-%f
   recordFormat: fmp4
   recordSegmentDuration: 5m
   recordPartDuration: 1s

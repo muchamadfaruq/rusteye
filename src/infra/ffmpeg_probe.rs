@@ -7,7 +7,10 @@ use tokio::process::Command;
 use tokio::time::timeout;
 use tracing::{debug, warn};
 
-use crate::domain::{mask_rtsp_url, validate_rtsp_url, ProbeResult, SnapshotCapturer, StreamProber};
+use crate::domain::{
+    mask_rtsp_url, validate_rtsp_url, ClipExporter, ProbeResult, SnapshotCapturer, StreamProber,
+    ThumbnailGenerator,
+};
 use crate::error::{AppError, AppResult};
 
 #[derive(Debug, Deserialize)]
@@ -266,6 +269,128 @@ impl SnapshotCapturer for FfmpegRunner {
         }
 
         Ok(output.stdout)
+    }
+}
+
+#[async_trait]
+impl ThumbnailGenerator for FfmpegRunner {
+    async fn generate_thumbnail(
+        &self,
+        video_path: &std::path::Path,
+        output_path: &std::path::Path,
+    ) -> AppResult<()> {
+        let tmp_thumb = output_path.with_extension("tmp.jpg");
+        let run_ffmpeg = |seek: &str| {
+            let video = video_path.to_path_buf();
+            let out = tmp_thumb.clone();
+            let seek_s = seek.to_string();
+            let dur = self.snapshot_timeout;
+            async move {
+                let fut = Command::new("ffmpeg")
+                    .args([
+                        "-y",
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-ss",
+                        &seek_s,
+                        "-i",
+                    ])
+                    .arg(&video)
+                    .args(["-vframes", "1", "-vf", "scale=320:-1", "-q:v", "6"])
+                    .arg(&out)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true)
+                    .status();
+                timeout(dur, fut).await
+            }
+        };
+
+        let ok = match run_ffmpeg("1").await {
+            Ok(Ok(status)) if status.success() && tmp_thumb.is_file() => true,
+            _ => matches!(run_ffmpeg("0").await, Ok(Ok(status)) if status.success() && tmp_thumb.is_file()),
+        };
+
+        if !ok {
+            let _ = tokio::fs::remove_file(&tmp_thumb).await;
+            return Err(AppError::NotFound(
+                "Gagal membuat thumbnail rekaman".to_string(),
+            ));
+        }
+
+        tokio::fs::rename(&tmp_thumb, output_path)
+            .await
+            .map_err(|e| AppError::Internal(format!("Gagal menyimpan thumbnail rekaman: {e}")))?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl ClipExporter for FfmpegRunner {
+    async fn export_clip(
+        &self,
+        video_path: &std::path::Path,
+        start_secs: f64,
+        duration_secs: f64,
+    ) -> AppResult<Vec<u8>> {
+        let tmp_path = std::env::temp_dir().join(format!(
+            "rusteye_clip_{}.mp4",
+            uuid::Uuid::new_v4().simple()
+        ));
+
+        let start_arg = format!("{:.3}", start_secs.max(0.0));
+        let dur_arg = format!("{:.3}", duration_secs.clamp(5.0, 300.0));
+
+        let fut = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                &start_arg,
+                "-i",
+            ])
+            .arg(video_path)
+            .args(["-t", &dur_arg, "-c", "copy", "-movflags", "+faststart"])
+            .arg(&tmp_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .output();
+
+        let clip_timeout = Duration::from_secs(30);
+        let output = match timeout(clip_timeout, fut).await {
+            Ok(Ok(out)) => out,
+            Ok(Err(e)) => {
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return Err(AppError::Internal(format!(
+                    "Gagal menjalankan ffmpeg untuk potong klip: {e}"
+                )));
+            }
+            Err(_) => {
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return Err(AppError::BadGateway(
+                    "Proses pemotongan klip timeout.".to_string(),
+                ));
+            }
+        };
+
+        if !output.status.success() || !tmp_path.is_file() {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(AppError::Internal(
+                "FFmpeg gagal memotong klip rekaman.".to_string(),
+            ));
+        }
+
+        let bytes = tokio::fs::read(&tmp_path).await.map_err(|e| {
+            AppError::Internal(format!("Gagal membaca hasil klip rekaman: {e}"))
+        })?;
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        Ok(bytes)
     }
 }
 

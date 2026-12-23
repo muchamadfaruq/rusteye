@@ -16,9 +16,12 @@ pub use face::{
     FaceStatsResponse,
 };
 pub use ports::{
-    AuthService, FaceDetector, FaceImageStore, ProxiedResponse, RecordingStore, RelayProxy,
-    RelaySync, SnapshotCapturer, StreamProber, SyncReport,
+    AuthService, ClipExporter, FaceDetector, FaceImageStore, ProxiedResponse, RecordingStore,
+    RelayProxy, RelaySync, SnapshotCapturer, StreamProber, SyncReport, ThumbnailGenerator,
 };
 pub use preset::{BrandPresetRegistry, BuiltStreamUrls, PresetMetadata, PresetUrlParams};
 pub use probe::ProbeResult;
-pub use recording::{CameraStorageSummary, CleanupReport, RecordingSegment, StoredSegment};
+pub use recording::{
+    CameraStorageSummary, CleanupReport, RecordingFilter, RecordingMatch, RecordingSegment,
+    RecordingSegmentRecord, StoredSegment,
+};

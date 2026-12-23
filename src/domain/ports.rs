@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use async_trait::async_trait;
@@ -79,6 +80,27 @@ pub trait SnapshotCapturer: Send + Sync {
     async fn capture_jpeg(&self, rtsp_url: &str) -> AppResult<Vec<u8>>;
 }
 
+/// Generates a lightweight JPEG thumbnail image from a recorded video file (ISP).
+#[async_trait]
+pub trait ThumbnailGenerator: Send + Sync {
+    async fn generate_thumbnail(
+        &self,
+        video_path: &std::path::Path,
+        output_path: &std::path::Path,
+    ) -> AppResult<()>;
+}
+
+/// Exports a trimmed MP4 clip from a recorded segment using stream copy without re-encoding (ISP).
+#[async_trait]
+pub trait ClipExporter: Send + Sync {
+    async fn export_clip(
+        &self,
+        video_path: &std::path::Path,
+        start_secs: f64,
+        duration_secs: f64,
+    ) -> AppResult<Vec<u8>>;
+}
+
 /// Handles admin authentication, session cookies, and MediaMTX stream authorization.
 pub trait AuthService: Send + Sync {
     fn verify_admin_password(&self, candidate: &str) -> bool;
@@ -95,7 +117,12 @@ pub trait RecordingStore: Send + Sync {
     async fn list_segments(&self, camera_id: &str) -> AppResult<Vec<StoredSegment>>;
     async fn resolve_segment_path(&self, camera_id: &str, filename: &str) -> AppResult<PathBuf>;
     async fn delete_segment(&self, camera_id: &str, filename: &str) -> AppResult<u64>;
-    async fn enforce_quota(&self, camera_id: &str, max_bytes: u64) -> AppResult<CleanupReport>;
+    async fn enforce_quota(
+        &self,
+        camera_id: &str,
+        max_bytes: u64,
+        pinned_filenames: &HashSet<String>,
+    ) -> AppResult<CleanupReport>;
 }
 
 /// Detects human faces inside a JPEG frame (ISP).

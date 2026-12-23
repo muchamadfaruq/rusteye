@@ -6,9 +6,11 @@ use async_trait::async_trait;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{FromRow, SqlitePool};
 
-use crate::domain::{Camera, FaceEvent};
+use crate::domain::{Camera, FaceEvent, RecordingFilter, RecordingSegmentRecord};
 use crate::error::{AppError, AppResult};
-use crate::repositories::{CameraReader, CameraWriter, FaceEventRepository};
+use crate::repositories::{
+    CameraReader, CameraWriter, FaceEventRepository, RecordingSegmentRepository,
+};
 
 #[derive(Debug, FromRow)]
 struct CameraRow {
@@ -450,6 +452,213 @@ impl FaceEventRepository for SqliteCameraRepository {
                 .map_err(|e| AppError::Internal(format!("Gagal menghitung wajah hari ini: {e}")))?;
 
         Ok((total.0.max(0) as usize, today.0.max(0) as usize))
+    }
+}
+
+#[derive(Debug, FromRow)]
+struct RecordingSegmentRow {
+    id: String,
+    camera_id: String,
+    filename: String,
+    start_time: String,
+    end_time: String,
+    duration_secs: f64,
+    size_bytes: i64,
+    is_pinned: i64,
+    thumbnail_path: Option<String>,
+    created_at: String,
+}
+
+impl From<RecordingSegmentRow> for RecordingSegmentRecord {
+    fn from(row: RecordingSegmentRow) -> Self {
+        Self {
+            id: row.id,
+            camera_id: row.camera_id,
+            filename: row.filename,
+            start_time: row.start_time,
+            end_time: row.end_time,
+            duration_secs: row.duration_secs.max(0.0),
+            size_bytes: row.size_bytes.max(0) as u64,
+            is_pinned: row.is_pinned != 0,
+            thumbnail_path: row.thumbnail_path,
+            created_at: row.created_at,
+        }
+    }
+}
+
+#[async_trait]
+impl RecordingSegmentRepository for SqliteCameraRepository {
+    async fn upsert_segment(&self, segment: &RecordingSegmentRecord) -> AppResult<()> {
+        sqlx::query(
+            r#"
+            INSERT INTO recording_segments (
+                id, camera_id, filename, start_time, end_time,
+                duration_secs, size_bytes, is_pinned, thumbnail_path, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(camera_id, filename) DO UPDATE SET
+                start_time = excluded.start_time,
+                end_time = excluded.end_time,
+                duration_secs = excluded.duration_secs,
+                size_bytes = excluded.size_bytes
+            "#,
+        )
+        .bind(&segment.id)
+        .bind(&segment.camera_id)
+        .bind(&segment.filename)
+        .bind(&segment.start_time)
+        .bind(&segment.end_time)
+        .bind(segment.duration_secs)
+        .bind(segment.size_bytes as i64)
+        .bind(if segment.is_pinned { 1_i64 } else { 0_i64 })
+        .bind(&segment.thumbnail_path)
+        .bind(&segment.created_at)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| AppError::Internal(format!("Gagal menyimpan indeks rekaman: {e}")))?;
+        Ok(())
+    }
+
+    async fn list_segments_filtered(
+        &self,
+        camera_id: &str,
+        filter: &RecordingFilter,
+    ) -> AppResult<Vec<RecordingSegmentRecord>> {
+        let limit = filter.limit.clamp(1, 500) as i64;
+        let offset = filter.offset as i64;
+
+        let rows = sqlx::query_as::<_, RecordingSegmentRow>(
+            r#"
+            SELECT id, camera_id, filename, start_time, end_time,
+                   duration_secs, size_bytes, is_pinned, thumbnail_path, created_at
+            FROM recording_segments
+            WHERE camera_id = ?
+              AND (? IS NULL OR end_time >= ?)
+              AND (? IS NULL OR start_time <= ?)
+            ORDER BY start_time DESC, filename DESC
+            LIMIT ? OFFSET ?
+            "#,
+        )
+        .bind(camera_id)
+        .bind(&filter.from)
+        .bind(&filter.from)
+        .bind(&filter.to)
+        .bind(&filter.to)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| AppError::Internal(format!("Gagal membaca indeks rekaman: {e}")))?;
+
+        Ok(rows.into_iter().map(RecordingSegmentRecord::from).collect())
+    }
+
+    async fn delete_by_filename(&self, camera_id: &str, filename: &str) -> AppResult<()> {
+        sqlx::query("DELETE FROM recording_segments WHERE camera_id = ? AND filename = ?")
+            .bind(camera_id)
+            .bind(filename)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| AppError::Internal(format!("Gagal menghapus indeks rekaman: {e}")))?;
+        Ok(())
+    }
+
+    async fn prune_missing_filenames(
+        &self,
+        camera_id: &str,
+        existing_filenames: &[String],
+    ) -> AppResult<usize> {
+        let rows: Vec<(String,)> =
+            sqlx::query_as("SELECT filename FROM recording_segments WHERE camera_id = ?")
+                .bind(camera_id)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| {
+                    AppError::Internal(format!("Gagal memeriksa sinkronisasi indeks rekaman: {e}"))
+                })?;
+
+        let existing_set: std::collections::HashSet<&str> =
+            existing_filenames.iter().map(String::as_str).collect();
+
+        let mut removed = 0usize;
+        for (fname,) in rows {
+            if !existing_set.contains(fname.as_str()) {
+                sqlx::query("DELETE FROM recording_segments WHERE camera_id = ? AND filename = ?")
+                    .bind(camera_id)
+                    .bind(&fname)
+                    .execute(&self.pool)
+                    .await
+                    .map_err(|e| {
+                        AppError::Internal(format!("Gagal membersihkan indeks rekaman usang: {e}"))
+                    })?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
+    async fn camera_storage_stats(&self, camera_id: &str) -> AppResult<(u64, usize)> {
+        let row: (i64, i64) = sqlx::query_as(
+            "SELECT COALESCE(SUM(size_bytes), 0), COUNT(*) FROM recording_segments WHERE camera_id = ?",
+        )
+        .bind(camera_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| AppError::Internal(format!("Gagal menghitung statistik rekaman: {e}")))?;
+
+        Ok((row.0.max(0) as u64, row.1.max(0) as usize))
+    }
+
+    async fn find_segment_at(
+        &self,
+        camera_id: &str,
+        timestamp: &str,
+    ) -> AppResult<Option<RecordingSegmentRecord>> {
+        let row = sqlx::query_as::<_, RecordingSegmentRow>(
+            r#"
+            SELECT id, camera_id, filename, start_time, end_time,
+                   duration_secs, size_bytes, is_pinned, thumbnail_path, created_at
+            FROM recording_segments
+            WHERE camera_id = ?
+              AND start_time <= ?
+              AND end_time >= ?
+            ORDER BY start_time DESC
+            LIMIT 1
+            "#,
+        )
+        .bind(camera_id)
+        .bind(timestamp)
+        .bind(timestamp)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| AppError::Internal(format!("Gagal mencari segmen rekaman: {e}")))?;
+
+        Ok(row.map(RecordingSegmentRecord::from))
+    }
+
+    async fn set_pinned(&self, camera_id: &str, filename: &str, pinned: bool) -> AppResult<bool> {
+        let res = sqlx::query(
+            "UPDATE recording_segments SET is_pinned = ? WHERE camera_id = ? AND filename = ?",
+        )
+        .bind(if pinned { 1_i64 } else { 0_i64 })
+        .bind(camera_id)
+        .bind(filename)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| AppError::Internal(format!("Gagal mengubah status pin rekaman: {e}")))?;
+
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn list_pinned_filenames(&self, camera_id: &str) -> AppResult<Vec<String>> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT filename FROM recording_segments WHERE camera_id = ? AND is_pinned = 1",
+        )
+        .bind(camera_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| AppError::Internal(format!("Gagal membaca daftar rekaman terpin: {e}")))?;
+
+        Ok(rows.into_iter().map(|(f,)| f).collect())
     }
 }
 
