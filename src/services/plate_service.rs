@@ -154,9 +154,12 @@ impl PlateService {
         for (plate_number, (plate, detection)) in best_by_plate {
             let should_save = {
                 let mut map = self.recent_plates.lock().await;
-                map.retain(|_, ts| now.duration_since(*ts) < cooldown);
+                // Only expire plates that have NOT been seen for >= cooldown (vehicle left).
+                // If a parked vehicle is still visible, refresh its `last_seen` timestamp and skip saving duplicates!
+                map.retain(|_, last_seen| now.duration_since(*last_seen) < cooldown);
                 let key = (camera.id.clone(), plate_number);
-                if map.contains_key(&key) {
+                if let Some(last_seen) = map.get_mut(&key) {
+                    *last_seen = now;
                     false
                 } else {
                     map.insert(key, now);
