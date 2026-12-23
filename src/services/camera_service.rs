@@ -106,6 +106,9 @@ impl CameraService {
             .transpose()?;
 
         let record_max_mb = validate_record_max_mb(input.record_max_mb.unwrap_or(1024))?;
+        let face_detect_interval_secs = input.face_detect_interval_secs.unwrap_or(3).clamp(2, 60);
+        let face_detect_cooldown_secs = input.face_detect_cooldown_secs.unwrap_or(15).clamp(3, 300);
+        let face_max_events = input.face_max_events.unwrap_or(200).clamp(10, 5000);
 
         let now = Utc::now().to_rfc3339();
         let camera = Camera {
@@ -119,6 +122,10 @@ impl CameraService {
             is_public: input.is_public.unwrap_or(false),
             record_enabled: input.record_enabled.unwrap_or(false),
             record_max_mb,
+            face_detect_enabled: input.face_detect_enabled.unwrap_or(false),
+            face_detect_interval_secs,
+            face_detect_cooldown_secs,
+            face_max_events,
             created_at: now.clone(),
             updated_at: now,
         };
@@ -214,6 +221,19 @@ impl CameraService {
 
         if let Some(record_max_mb) = input.record_max_mb {
             camera.record_max_mb = validate_record_max_mb(record_max_mb)?;
+        }
+
+        if let Some(face_detect_enabled) = input.face_detect_enabled {
+            camera.face_detect_enabled = face_detect_enabled;
+        }
+        if let Some(interval) = input.face_detect_interval_secs {
+            camera.face_detect_interval_secs = interval.clamp(2, 60);
+        }
+        if let Some(cooldown) = input.face_detect_cooldown_secs {
+            camera.face_detect_cooldown_secs = cooldown.clamp(3, 300);
+        }
+        if let Some(max_events) = input.face_max_events {
+            camera.face_max_events = max_events.clamp(10, 5000);
         }
 
         camera.updated_at = Utc::now().to_rfc3339();
@@ -380,6 +400,10 @@ mod tests {
                 is_public: Some(true),
                 record_enabled: Some(true),
                 record_max_mb: Some(500),
+                face_detect_enabled: Some(true),
+                face_detect_interval_secs: Some(3),
+                face_detect_cooldown_secs: Some(15),
+                face_max_events: Some(150),
             })
             .await
             .unwrap();
@@ -406,6 +430,10 @@ mod tests {
                     is_public: None,
                     record_enabled: None,
                     record_max_mb: None,
+                    face_detect_enabled: None,
+                    face_detect_interval_secs: None,
+                    face_detect_cooldown_secs: None,
+                    face_max_events: None,
                 },
             )
             .await

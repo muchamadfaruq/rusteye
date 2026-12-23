@@ -30,8 +30,10 @@ services:
       - MEDIAMTX_HLS_URL=http://mediamtx:8888
       - STATIC_DIR=/app/static
       - RECORDINGS_DIR=/app/recordings
+      - FACES_DIR=/app/faces
     volumes:
       - ./data:/app/data
       - ./recordings:/app/recordings
+      - ./faces:/app/faces
     ports:
       - "${APP_PORT:-8080}:8080"

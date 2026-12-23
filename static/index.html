@@ -163,6 +163,17 @@
         </button>
 
         <button
+          @click="switchTab('faces')"
+          class="w-full min-h-[46px] flex items-center gap-3 px-4 rounded-xl text-sm font-medium transition"
+          :class="activeTab === 'faces' ? 'bg-orange-500/15 text-orange-300 border border-orange-500/30' : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'"
+        >
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="9" cy="10" r="1" fill="currentColor"/><circle cx="15" cy="10" r="1" fill="currentColor"/><path d="M9.5 15a3.5 3.5 0 0 0 5 0"/>
+          </svg>
+          <span>Wajah</span>
+        </button>
+
+        <button
           @click="switchTab('settings')"
           class="w-full min-h-[46px] flex items-center gap-3 px-4 rounded-xl text-sm font-medium transition"
           :class="activeTab === 'settings' ? 'bg-orange-500/15 text-orange-300 border border-orange-500/30' : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'"
@@ -197,7 +208,7 @@
           <div class="min-w-0">
             <div class="flex items-center gap-2">
               <h2 class="text-base sm:text-lg font-bold text-white truncate"
-                x-text="!authenticated ? 'RustEye Live' : activeTab === 'live' ? 'Live View' : activeTab === 'cameras' ? 'Manajemen Kamera' : activeTab === 'recordings' ? 'Rekaman & Kuota' : 'Pengaturan'"></h2>
+                x-text="!authenticated ? 'RustEye Live' : activeTab === 'live' ? 'Live View' : activeTab === 'cameras' ? 'Manajemen Kamera' : activeTab === 'recordings' ? 'Rekaman & Kuota' : activeTab === 'faces' ? 'Riwayat Deteksi Wajah' : 'Pengaturan'"></h2>
               <span x-show="!authenticated" class="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-400/30 text-cyan-300 shrink-0">
                 Publik
               </span>
@@ -409,6 +420,8 @@
                         x-text="cam.is_public ? 'Publik (Tanpa Login)' : 'Privat'"></span>
                       <span x-show="cam.record_enabled" class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30"
                         x-text="'REC • Maks ' + formatMbLabel(cam.record_max_mb)"></span>
+                      <span x-show="cam.face_detect_enabled" class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                        x-text="'AI Wajah • Maks ' + cam.face_max_events"></span>
                     </div>
                     <div class="mt-2 space-y-1 text-xs font-mono text-slate-400 break-all">
                       <div><span class="text-slate-500 font-sans font-semibold">Main:</span> <span x-text="cam.main_stream_masked"></span></div>
@@ -615,6 +628,131 @@
           </div>
         </section>
 
+        <!-- FACE DETECTION HISTORY TAB -->
+        <section x-show="authenticated && activeTab === 'faces'" class="space-y-5 max-w-5xl mx-auto">
+          <!-- Stats Cards -->
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div class="rounded-2xl border border-slate-800 bg-surface p-4">
+              <div class="text-xs text-slate-400">Total Wajah</div>
+              <div class="mt-1 text-2xl font-bold text-white" x-text="faceStats?.total_events ?? 0"></div>
+            </div>
+            <div class="rounded-2xl border border-slate-800 bg-surface p-4">
+              <div class="text-xs text-slate-400">Hari Ini</div>
+              <div class="mt-1 text-2xl font-bold text-emerald-300" x-text="faceStats?.today_events ?? 0"></div>
+            </div>
+            <div class="rounded-2xl border border-slate-800 bg-surface p-4">
+              <div class="text-xs text-slate-400">Kamera AI Aktif</div>
+              <div class="mt-1 text-2xl font-bold text-cyan-300" x-text="faceStats?.active_ai_cameras ?? 0"></div>
+            </div>
+            <div class="rounded-2xl border border-slate-800 bg-surface p-4">
+              <div class="text-xs text-slate-400">Engine YuNet</div>
+              <div class="mt-1 text-sm font-bold flex items-center gap-2"
+                :class="faceStats?.detector_available ? 'text-emerald-300' : 'text-rose-300'">
+                <span class="w-2.5 h-2.5 rounded-full" :class="faceStats?.detector_available ? 'bg-emerald-400' : 'bg-rose-500'"></span>
+                <span x-text="faceStats?.detector_available ? 'Siap (OpenCV)' : 'Tidak Tersedia'"></span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Live Auto-Scan Status Banner -->
+          <div class="rounded-2xl border px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+            :class="(faceStats?.active_ai_cameras ?? 0) > 0 ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-100' : 'border-slate-800 bg-surface text-slate-400'">
+            <div class="flex items-center gap-2 font-semibold">
+              <span class="w-2.5 h-2.5 rounded-full shrink-0"
+                :class="(faceStats?.active_ai_cameras ?? 0) > 0 ? 'bg-emerald-400 animate-pulse shadow-[0_0_8px_rgba(52,211,153,0.8)]' : 'bg-slate-600'"></span>
+              <span x-text="(faceStats?.active_ai_cameras ?? 0) > 0
+                ? `Auto-Scan Aktif (${faceStats.active_ai_cameras} kamera) • Main Stream 1280px • Galeri auto-refresh 5 detik`
+                : 'Auto-Scan nonaktif — aktifkan Deteksi Wajah Otomatis di Edit Kamera'"></span>
+            </div>
+            <div class="text-[11px] opacity-85" x-show="faceStats?.last_scan_at">
+              Scan terakhir: <span class="font-mono font-semibold" x-text="formatRecordingTime(faceStats.last_scan_at)"></span>
+            </div>
+          </div>
+
+          <!-- Filter & Actions Toolbar -->
+          <div class="rounded-2xl border border-slate-800 bg-surface p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="flex items-center gap-2 overflow-x-auto pb-1 sm:pb-0">
+              <button
+                type="button"
+                @click="selectFaceCameraFilter('')"
+                class="min-h-[42px] px-3.5 rounded-full text-xs font-semibold border whitespace-nowrap shrink-0 transition"
+                :class="selectedFaceCameraId === '' ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200' : 'bg-obsidian border-slate-800 text-slate-300'"
+              >
+                Semua Kamera
+              </button>
+              <template x-for="cam in cameras" :key="cam.id">
+                <button
+                  type="button"
+                  @click="selectFaceCameraFilter(cam.id)"
+                  class="min-h-[42px] px-3.5 rounded-full text-xs font-semibold border whitespace-nowrap shrink-0 transition"
+                  :class="selectedFaceCameraId === cam.id ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200' : 'bg-obsidian border-slate-800 text-slate-300'"
+                  x-text="cam.name"
+                ></button>
+              </template>
+            </div>
+
+            <div class="flex flex-wrap gap-2 shrink-0">
+              <button
+                type="button"
+                @click="scanCameraFacesNow()"
+                :disabled="Boolean(scanningFaceCameraId) || cameras.length === 0"
+                class="min-h-[44px] px-3.5 rounded-xl bg-emerald-500 text-slate-950 text-xs font-bold hover:brightness-110 disabled:opacity-50"
+              >
+                <span x-show="!scanningFaceCameraId">Scan Sekarang</span>
+                <span x-show="scanningFaceCameraId">Memindai...</span>
+              </button>
+              <button
+                type="button"
+                @click="loadFacesTab()"
+                class="min-h-[44px] px-3.5 rounded-xl border border-slate-700 bg-obsidian text-slate-200 text-xs font-semibold"
+              >
+                Muat Ulang
+              </button>
+              <button
+                type="button"
+                x-show="faceEvents.length > 0"
+                @click="clearFaceHistory()"
+                class="min-h-[44px] px-3.5 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-200 text-xs font-semibold"
+              >
+                Hapus Semua
+              </button>
+            </div>
+          </div>
+
+          <!-- Gallery Grid -->
+          <div x-show="loadingFaces" class="py-12 text-center text-sm text-slate-400">Memuat riwayat wajah...</div>
+
+          <div x-show="!loadingFaces && faceEvents.length === 0" class="rounded-3xl border border-dashed border-slate-800 bg-surface/50 p-10 text-center">
+            <h3 class="text-base font-bold text-white">Belum ada riwayat wajah</h3>
+            <p class="text-sm text-slate-400 mt-1 max-w-md mx-auto">
+              Aktifkan <strong class="text-slate-200">Deteksi Wajah Otomatis (AI)</strong> pada form Edit Kamera di tab Kamera, atau klik <strong class="text-emerald-300">Scan Sekarang</strong> untuk menguji langsung.
+            </p>
+          </div>
+
+          <div x-show="!loadingFaces && faceEvents.length > 0" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+            <template x-for="ev in faceEvents" :key="ev.id">
+              <article
+                class="group rounded-2xl overflow-hidden border border-slate-800 bg-surface hover:border-emerald-500/50 transition cursor-pointer shadow-lg"
+                @click="activeFaceEvent = ev"
+              >
+                <div class="relative aspect-square bg-obsidian overflow-hidden">
+                  <img :src="ev.crop_url" :alt="'Wajah di ' + ev.camera_name" class="w-full h-full object-cover group-hover:scale-105 transition duration-200" loading="lazy" />
+                  <div class="absolute top-2 left-2 right-2 flex items-center justify-between gap-1">
+                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/90 text-slate-950"
+                      x-text="`${Math.round(ev.confidence * 100)}%`"></span>
+                    <span x-show="ev.face_count > 1" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-obsidian/80 text-white border border-slate-700"
+                      x-text="`${ev.face_count} wajah`"></span>
+                  </div>
+                </div>
+                <div class="p-3 space-y-1">
+                  <div class="text-xs font-bold text-white truncate" x-text="ev.camera_name"></div>
+                  <div class="text-[11px] text-slate-400 truncate" x-text="formatRecordingTime(ev.detected_at)"></div>
+                </div>
+              </article>
+            </template>
+          </div>
+        </section>
+
         <!-- SETTINGS TAB -->
         <section x-show="authenticated && activeTab === 'settings'" class="space-y-4 max-w-2xl mx-auto">
           <!-- Status Server -->
@@ -742,7 +880,7 @@
 
     <!-- Mobile Bottom Navigation Bar (Admin Only) -->
     <nav x-show="authenticated" class="md:hidden fixed inset-x-0 bottom-0 z-40 border-t border-slate-800/90 bg-obsidian/95 backdrop-blur-xl safe-pb">
-      <div class="grid grid-cols-4 h-16">
+      <div class="grid grid-cols-5 h-16">
         <button
           @click="switchTab('live')"
           class="flex flex-col items-center justify-center gap-1 min-h-[44px] transition"
@@ -751,7 +889,7 @@
           <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
             <rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>
           </svg>
-          <span class="text-[11px] font-semibold">Live</span>
+          <span class="text-[10px] font-semibold">Live</span>
         </button>
         <button
           @click="switchTab('cameras')"
@@ -761,7 +899,7 @@
           <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
             <path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/>
           </svg>
-          <span class="text-[11px] font-semibold">Kamera</span>
+          <span class="text-[10px] font-semibold">Kamera</span>
         </button>
         <button
           @click="switchTab('recordings')"
@@ -771,7 +909,17 @@
           <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
             <circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5" fill="currentColor"/>
           </svg>
-          <span class="text-[11px] font-semibold">Rekaman</span>
+          <span class="text-[10px] font-semibold">Rekaman</span>
+        </button>
+        <button
+          @click="switchTab('faces')"
+          class="flex flex-col items-center justify-center gap-1 min-h-[44px] transition"
+          :class="activeTab === 'faces' ? 'text-orange-400' : 'text-slate-400'"
+        >
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="9" cy="10" r="1" fill="currentColor"/><circle cx="15" cy="10" r="1" fill="currentColor"/><path d="M9.5 15a3.5 3.5 0 0 0 5 0"/>
+          </svg>
+          <span class="text-[10px] font-semibold">Wajah</span>
         </button>
         <button
           @click="switchTab('settings')"
@@ -781,7 +929,7 @@
           <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
             <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/>
           </svg>
-          <span class="text-[11px] font-semibold">Setelan</span>
+          <span class="text-[10px] font-semibold">Setelan</span>
         </button>
       </div>
     </nav>
@@ -1071,6 +1219,38 @@
             </p>
           </div>
         </div>
+
+        <!-- Per-Camera Face Detection Settings -->
+        <div class="rounded-2xl border border-slate-800 bg-obsidian/70 p-4 space-y-3">
+          <label class="flex items-start gap-3 min-h-[44px] cursor-pointer">
+            <input type="checkbox" x-model="cameraForm.face_detect_enabled" class="w-5 h-5 mt-0.5 accent-emerald-500" />
+            <div>
+              <div class="text-sm font-semibold text-slate-100">Aktifkan Deteksi Wajah Otomatis (AI)</div>
+              <div class="text-xs text-slate-400">Memindai frame kamera dengan OpenCV YuNet dan menyimpan foto ke tab Riwayat Wajah.</div>
+            </div>
+          </label>
+
+          <div x-show="cameraForm.face_detect_enabled" class="grid grid-cols-3 gap-2.5 pt-1">
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">Interval (detik)</label>
+              <input type="number" min="2" max="60" x-model.number="cameraForm.face_detect_interval_secs"
+                class="w-full min-h-[42px] rounded-xl border border-slate-700 bg-surface px-2.5 text-sm text-white" />
+            </div>
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">Cooldown (detik)</label>
+              <input type="number" min="3" max="300" x-model.number="cameraForm.face_detect_cooldown_secs"
+                class="w-full min-h-[42px] rounded-xl border border-slate-700 bg-surface px-2.5 text-sm text-white" />
+            </div>
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">Maks Foto</label>
+              <input type="number" min="10" max="5000" x-model.number="cameraForm.face_max_events"
+                class="w-full min-h-[42px] rounded-xl border border-slate-700 bg-surface px-2.5 text-sm text-white" />
+            </div>
+          </div>
+          <p x-show="cameraForm.face_detect_enabled" class="text-[11px] text-slate-400">
+            Foto riwayat paling lama akan otomatis terhapus saat jumlah melebihi <span class="text-emerald-300 font-semibold" x-text="cameraForm.face_max_events"></span> foto.
+          </p>
+        </div>
       </div>
 
       <!-- Probe Preview inside Form -->
@@ -1088,6 +1268,41 @@
         <button type="button" @click="saveCamera()" :disabled="savingCamera"
           class="flex-1 min-h-[46px] rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 text-slate-950 font-bold text-sm disabled:opacity-60">
           <span x-text="savingCamera ? 'Menyimpan...' : editingCameraId ? 'Simpan Perubahan' : 'Simpan Kamera'"></span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- FACE EVENT LIGHTBOX MODAL -->
+  <div x-show="activeFaceEvent" x-cloak class="fixed inset-0 z-[85] flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm">
+    <div @click.outside="activeFaceEvent = null" class="w-full max-w-3xl rounded-3xl border border-slate-700 bg-surface overflow-hidden shadow-2xl">
+      <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <div class="text-base font-bold text-white truncate" x-text="activeFaceEvent?.camera_name"></div>
+          <div class="text-xs text-slate-400"
+            x-text="activeFaceEvent ? `${formatRecordingTime(activeFaceEvent.detected_at)} • ${activeFaceEvent.face_count} wajah • ${Math.round(activeFaceEvent.confidence * 100)}%` : ''"></div>
+        </div>
+        <button @click="activeFaceEvent = null" class="w-11 h-11 rounded-xl bg-slate-800 text-slate-200 flex items-center justify-center shrink-0">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="bg-black flex items-center justify-center max-h-[65vh] overflow-hidden">
+        <img :src="activeFaceEvent?.frame_url" alt="Frame Deteksi Wajah" class="w-full h-full object-contain max-h-[65vh]" />
+      </div>
+      <div class="px-5 py-3.5 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
+        <a :href="activeFaceEvent?.frame_url" :download="activeFaceEvent?.frame_filename"
+          class="min-h-[44px] px-4 rounded-xl border border-cyan-500/40 bg-cyan-500/10 text-cyan-200 text-xs font-semibold flex items-center">
+          Unduh Frame
+        </a>
+        <a :href="activeFaceEvent?.crop_url" :download="activeFaceEvent?.crop_filename"
+          class="min-h-[44px] px-4 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-emerald-200 text-xs font-semibold flex items-center">
+          Unduh Wajah
+        </a>
+        <button @click="activeFaceEvent && deleteFaceEvent(activeFaceEvent)"
+          class="min-h-[44px] px-4 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-200 text-xs font-semibold ml-auto">
+          Hapus
         </button>
       </div>
     </div>

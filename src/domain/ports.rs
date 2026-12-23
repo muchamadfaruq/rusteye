@@ -7,6 +7,7 @@ use serde::Serialize;
 
 use crate::domain::auth::{MediaMtxAuthRequest, SessionUser};
 use crate::domain::camera::Camera;
+use crate::domain::face::FaceDetectionOutput;
 use crate::domain::probe::ProbeResult;
 use crate::domain::recording::{CleanupReport, StoredSegment};
 use crate::error::AppResult;
@@ -95,4 +96,26 @@ pub trait RecordingStore: Send + Sync {
     async fn resolve_segment_path(&self, camera_id: &str, filename: &str) -> AppResult<PathBuf>;
     async fn delete_segment(&self, camera_id: &str, filename: &str) -> AppResult<u64>;
     async fn enforce_quota(&self, camera_id: &str, max_bytes: u64) -> AppResult<CleanupReport>;
+}
+
+/// Detects human faces inside a JPEG frame (ISP).
+#[async_trait]
+pub trait FaceDetector: Send + Sync {
+    async fn detect_faces(&self, jpeg_bytes: &[u8]) -> AppResult<FaceDetectionOutput>;
+    async fn is_available(&self) -> bool;
+}
+
+/// Stores and serves cropped face snapshots and annotated detection frames (ISP).
+#[async_trait]
+pub trait FaceImageStore: Send + Sync {
+    async fn save_images(
+        &self,
+        camera_id: &str,
+        crop_filename: &str,
+        crop_jpeg: &[u8],
+        frame_filename: &str,
+        frame_jpeg: &[u8],
+    ) -> AppResult<()>;
+    async fn resolve_image_path(&self, camera_id: &str, filename: &str) -> AppResult<PathBuf>;
+    async fn delete_images(&self, camera_id: &str, filenames: &[String]) -> AppResult<()>;
 }

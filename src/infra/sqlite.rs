@@ -6,9 +6,9 @@ use async_trait::async_trait;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{FromRow, SqlitePool};
 
-use crate::domain::Camera;
+use crate::domain::{Camera, FaceEvent};
 use crate::error::{AppError, AppResult};
-use crate::repositories::{CameraReader, CameraWriter};
+use crate::repositories::{CameraReader, CameraWriter, FaceEventRepository};
 
 #[derive(Debug, FromRow)]
 struct CameraRow {
@@ -22,6 +22,10 @@ struct CameraRow {
     is_public: i64,
     record_enabled: i64,
     record_max_mb: i64,
+    face_detect_enabled: i64,
+    face_detect_interval_secs: i64,
+    face_detect_cooldown_secs: i64,
+    face_max_events: i64,
     created_at: String,
     updated_at: String,
 }
@@ -39,8 +43,39 @@ impl From<CameraRow> for Camera {
             is_public: row.is_public != 0,
             record_enabled: row.record_enabled != 0,
             record_max_mb: row.record_max_mb.max(50) as u64,
+            face_detect_enabled: row.face_detect_enabled != 0,
+            face_detect_interval_secs: row.face_detect_interval_secs.clamp(2, 60) as u64,
+            face_detect_cooldown_secs: row.face_detect_cooldown_secs.clamp(3, 300) as u64,
+            face_max_events: row.face_max_events.clamp(10, 5000) as u64,
             created_at: row.created_at,
             updated_at: row.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, FromRow)]
+struct FaceEventRow {
+    id: String,
+    camera_id: String,
+    camera_name: String,
+    face_count: i64,
+    confidence: f64,
+    crop_filename: String,
+    frame_filename: String,
+    detected_at: String,
+}
+
+impl From<FaceEventRow> for FaceEvent {
+    fn from(row: FaceEventRow) -> Self {
+        Self {
+            id: row.id,
+            camera_id: row.camera_id,
+            camera_name: row.camera_name,
+            face_count: row.face_count.max(1) as u32,
+            confidence: row.confidence as f32,
+            crop_filename: row.crop_filename,
+            frame_filename: row.frame_filename,
+            detected_at: row.detected_at,
         }
     }
 }
@@ -113,7 +148,9 @@ impl CameraReader for SqliteCameraRepository {
         let rows = sqlx::query_as::<_, CameraRow>(
             r#"
             SELECT id, name, group_name, brand, main_stream_url, sub_stream_url,
-                   enabled, is_public, record_enabled, record_max_mb, created_at, updated_at
+                   enabled, is_public, record_enabled, record_max_mb,
+                   face_detect_enabled, face_detect_interval_secs, face_detect_cooldown_secs,
+                   face_max_events, created_at, updated_at
             FROM cameras
             ORDER BY group_name COLLATE NOCASE ASC, name COLLATE NOCASE ASC
             "#,
@@ -129,7 +166,9 @@ impl CameraReader for SqliteCameraRepository {
         let row = sqlx::query_as::<_, CameraRow>(
             r#"
             SELECT id, name, group_name, brand, main_stream_url, sub_stream_url,
-                   enabled, is_public, record_enabled, record_max_mb, created_at, updated_at
+                   enabled, is_public, record_enabled, record_max_mb,
+                   face_detect_enabled, face_detect_interval_secs, face_detect_cooldown_secs,
+                   face_max_events, created_at, updated_at
             FROM cameras
             WHERE id = ?
             "#,
@@ -150,9 +189,11 @@ impl CameraWriter for SqliteCameraRepository {
             r#"
             INSERT INTO cameras (
                 id, name, group_name, brand, main_stream_url, sub_stream_url,
-                enabled, is_public, record_enabled, record_max_mb, created_at, updated_at
+                enabled, is_public, record_enabled, record_max_mb,
+                face_detect_enabled, face_detect_interval_secs, face_detect_cooldown_secs,
+                face_max_events, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
         )
         .bind(&camera.id)
@@ -165,6 +206,10 @@ impl CameraWriter for SqliteCameraRepository {
         .bind(i64::from(camera.is_public))
         .bind(i64::from(camera.record_enabled))
         .bind(camera.record_max_mb as i64)
+        .bind(i64::from(camera.face_detect_enabled))
+        .bind(camera.face_detect_interval_secs as i64)
+        .bind(camera.face_detect_cooldown_secs as i64)
+        .bind(camera.face_max_events as i64)
         .bind(&camera.created_at)
         .bind(&camera.updated_at)
         .execute(&self.pool)
@@ -180,7 +225,9 @@ impl CameraWriter for SqliteCameraRepository {
             UPDATE cameras
             SET name = ?, group_name = ?, brand = ?, main_stream_url = ?,
                 sub_stream_url = ?, enabled = ?, is_public = ?,
-                record_enabled = ?, record_max_mb = ?, updated_at = ?
+                record_enabled = ?, record_max_mb = ?,
+                face_detect_enabled = ?, face_detect_interval_secs = ?,
+                face_detect_cooldown_secs = ?, face_max_events = ?, updated_at = ?
             WHERE id = ?
             "#,
         )
@@ -193,6 +240,10 @@ impl CameraWriter for SqliteCameraRepository {
         .bind(i64::from(camera.is_public))
         .bind(i64::from(camera.record_enabled))
         .bind(camera.record_max_mb as i64)
+        .bind(i64::from(camera.face_detect_enabled))
+        .bind(camera.face_detect_interval_secs as i64)
+        .bind(camera.face_detect_cooldown_secs as i64)
+        .bind(camera.face_max_events as i64)
         .bind(&camera.updated_at)
         .bind(&camera.id)
         .execute(&self.pool)
@@ -214,6 +265,191 @@ impl CameraWriter for SqliteCameraRepository {
             .map_err(|e| AppError::Internal(format!("Gagal menghapus kamera: {e}")))?;
 
         Ok(result.rows_affected() > 0)
+    }
+}
+
+#[async_trait]
+impl FaceEventRepository for SqliteCameraRepository {
+    async fn insert(&self, event: &FaceEvent) -> AppResult<()> {
+        sqlx::query(
+            r#"
+            INSERT INTO face_events (
+                id, camera_id, camera_name, face_count, confidence,
+                crop_filename, frame_filename, detected_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            "#,
+        )
+        .bind(&event.id)
+        .bind(&event.camera_id)
+        .bind(&event.camera_name)
+        .bind(i64::from(event.face_count))
+        .bind(f64::from(event.confidence))
+        .bind(&event.crop_filename)
+        .bind(&event.frame_filename)
+        .bind(&event.detected_at)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| AppError::Internal(format!("Gagal menyimpan riwayat wajah: {e}")))?;
+
+        Ok(())
+    }
+
+    async fn list(&self, camera_id: Option<&str>, limit: usize) -> AppResult<Vec<FaceEvent>> {
+        let clamped_limit = limit.clamp(1, 500) as i64;
+        let rows = match camera_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(cid) => {
+                sqlx::query_as::<_, FaceEventRow>(
+                    r#"
+                    SELECT id, camera_id, camera_name, face_count, confidence,
+                           crop_filename, frame_filename, detected_at
+                    FROM face_events
+                    WHERE camera_id = ?
+                    ORDER BY detected_at DESC
+                    LIMIT ?
+                    "#,
+                )
+                .bind(cid)
+                .bind(clamped_limit)
+                .fetch_all(&self.pool)
+                .await
+            }
+            None => {
+                sqlx::query_as::<_, FaceEventRow>(
+                    r#"
+                    SELECT id, camera_id, camera_name, face_count, confidence,
+                           crop_filename, frame_filename, detected_at
+                    FROM face_events
+                    ORDER BY detected_at DESC
+                    LIMIT ?
+                    "#,
+                )
+                .bind(clamped_limit)
+                .fetch_all(&self.pool)
+                .await
+            }
+        }
+        .map_err(|e| AppError::Internal(format!("Gagal memuat riwayat wajah: {e}")))?;
+
+        Ok(rows.into_iter().map(FaceEvent::from).collect())
+    }
+
+    async fn find_by_id(&self, id: &str) -> AppResult<Option<FaceEvent>> {
+        let row = sqlx::query_as::<_, FaceEventRow>(
+            r#"
+            SELECT id, camera_id, camera_name, face_count, confidence,
+                   crop_filename, frame_filename, detected_at
+            FROM face_events
+            WHERE id = ?
+            "#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| AppError::Internal(format!("Gagal membaca event wajah: {e}")))?;
+
+        Ok(row.map(FaceEvent::from))
+    }
+
+    async fn delete_by_id(&self, id: &str) -> AppResult<Option<FaceEvent>> {
+        let existing = FaceEventRepository::find_by_id(self, id).await?;
+        if existing.is_some() {
+            sqlx::query("DELETE FROM face_events WHERE id = ?")
+                .bind(id)
+                .execute(&self.pool)
+                .await
+                .map_err(|e| AppError::Internal(format!("Gagal menghapus event wajah: {e}")))?;
+        }
+        Ok(existing)
+    }
+
+    async fn delete_all(&self, camera_id: Option<&str>) -> AppResult<Vec<FaceEvent>> {
+        let rows = match camera_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(cid) => {
+                let list = self.list(Some(cid), 500).await?;
+                sqlx::query("DELETE FROM face_events WHERE camera_id = ?")
+                    .bind(cid)
+                    .execute(&self.pool)
+                    .await
+                    .map_err(|e| {
+                        AppError::Internal(format!("Gagal menghapus riwayat wajah kamera: {e}"))
+                    })?;
+                list
+            }
+            None => {
+                let list = sqlx::query_as::<_, FaceEventRow>(
+                    r#"
+                    SELECT id, camera_id, camera_name, face_count, confidence,
+                           crop_filename, frame_filename, detected_at
+                    FROM face_events
+                    "#,
+                )
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| AppError::Internal(format!("Gagal membaca riwayat wajah: {e}")))?
+                .into_iter()
+                .map(FaceEvent::from)
+                .collect::<Vec<_>>();
+                sqlx::query("DELETE FROM face_events")
+                    .execute(&self.pool)
+                    .await
+                    .map_err(|e| {
+                        AppError::Internal(format!("Gagal mengosongkan riwayat wajah: {e}"))
+                    })?;
+                list
+            }
+        };
+        Ok(rows)
+    }
+
+    async fn prune_excess(&self, camera_id: &str, max_events: usize) -> AppResult<Vec<FaceEvent>> {
+        let keep = max_events.max(1) as i64;
+        let stale = sqlx::query_as::<_, FaceEventRow>(
+            r#"
+            SELECT id, camera_id, camera_name, face_count, confidence,
+                   crop_filename, frame_filename, detected_at
+            FROM face_events
+            WHERE camera_id = ?
+            ORDER BY detected_at DESC
+            LIMIT -1 OFFSET ?
+            "#,
+        )
+        .bind(camera_id)
+        .bind(keep)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| AppError::Internal(format!("Gagal memeriksa kuota riwayat wajah: {e}")))?;
+
+        let mut removed = Vec::with_capacity(stale.len());
+        for row in stale {
+            sqlx::query("DELETE FROM face_events WHERE id = ?")
+                .bind(&row.id)
+                .execute(&self.pool)
+                .await
+                .map_err(|e| {
+                    AppError::Internal(format!("Gagal memangkas riwayat wajah lama: {e}"))
+                })?;
+            removed.push(FaceEvent::from(row));
+        }
+
+        Ok(removed)
+    }
+
+    async fn count_stats(&self, today_prefix: &str) -> AppResult<(usize, usize)> {
+        let total: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM face_events")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| AppError::Internal(format!("Gagal menghitung total wajah: {e}")))?;
+
+        let like_pattern = format!("{today_prefix}%");
+        let today: (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM face_events WHERE detected_at LIKE ?")
+                .bind(like_pattern)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|e| AppError::Internal(format!("Gagal menghitung wajah hari ini: {e}")))?;
+
+        Ok((total.0.max(0) as usize, today.0.max(0) as usize))
     }
 }
 
@@ -241,11 +477,15 @@ mod tests {
             is_public: false,
             record_enabled: true,
             record_max_mb: 2048,
+            face_detect_enabled: true,
+            face_detect_interval_secs: 3,
+            face_detect_cooldown_secs: 15,
+            face_max_events: 100,
             created_at: "2026-01-01T00:00:00Z".to_string(),
             updated_at: "2026-01-01T00:00:00Z".to_string(),
         };
 
-        repo.insert(&cam).await.unwrap();
+        CameraWriter::insert(&repo, &cam).await.unwrap();
 
         let list = repo.list_all().await.unwrap();
         assert_eq!(list.len(), 1);
@@ -253,6 +493,8 @@ mod tests {
         assert!(!list[0].is_public);
         assert!(list[0].record_enabled);
         assert_eq!(list[0].record_max_mb, 2048);
+        assert!(list[0].face_detect_enabled);
+        assert_eq!(list[0].face_max_events, 100);
 
         let mut updated = cam.clone();
         updated.name = "Gerbang".to_string();
@@ -261,7 +503,10 @@ mod tests {
         updated.record_max_mb = 512;
         repo.update(&updated).await.unwrap();
 
-        let fetched = repo.find_by_id("cam123").await.unwrap().unwrap();
+        let fetched = CameraReader::find_by_id(&repo, "cam123")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(fetched.name, "Gerbang");
         assert!(!fetched.enabled);
         assert!(fetched.is_public);
@@ -269,6 +514,41 @@ mod tests {
 
         assert!(repo.delete("cam123").await.unwrap());
         assert!(!repo.delete("cam123").await.unwrap());
-        assert!(repo.find_by_id("cam123").await.unwrap().is_none());
+        assert!(CameraReader::find_by_id(&repo, "cam123")
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn sqlite_face_event_insert_prune_and_stats() {
+        let repo = SqliteCameraRepository::connect("sqlite::memory:")
+            .await
+            .expect("connect sqlite in-memory");
+
+        for i in 1..=3 {
+            let ev = FaceEvent {
+                id: format!("ev{i}"),
+                camera_id: "cam1".to_string(),
+                camera_name: "Pintu".to_string(),
+                face_count: 1,
+                confidence: 0.9,
+                crop_filename: format!("c{i}.jpg"),
+                frame_filename: format!("f{i}.jpg"),
+                detected_at: format!("2026-12-23T0{i}:00:00Z"),
+            };
+            FaceEventRepository::insert(&repo, &ev).await.unwrap();
+        }
+
+        let (total, today) = repo.count_stats("2026-12-23").await.unwrap();
+        assert_eq!((total, today), (3, 3));
+
+        let pruned = repo.prune_excess("cam1", 2).await.unwrap();
+        assert_eq!(pruned.len(), 1);
+        assert_eq!(pruned[0].id, "ev1");
+
+        let remaining = repo.list(Some("cam1"), 10).await.unwrap();
+        assert_eq!(remaining.len(), 2);
+        assert_eq!(remaining[0].id, "ev3");
     }
 }

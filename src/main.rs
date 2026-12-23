@@ -8,8 +8,9 @@ mod routes;
 mod services;
 mod state;
 
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::net::TcpListener;
 use tracing::{info, warn};
@@ -17,14 +18,17 @@ use tracing_subscriber::EnvFilter;
 
 use crate::config::AppConfig;
 use crate::domain::{
-    AuthService, BrandPresetRegistry, RecordingStore, RelayProxy, RelaySync, SnapshotCapturer,
-    StreamProber,
+    AuthService, BrandPresetRegistry, FaceDetector, FaceImageStore, RecordingStore, RelayProxy,
+    RelaySync, SnapshotCapturer, StreamProber,
 };
-use crate::infra::{FfmpegRunner, FsRecordingStore, MediaMtxClient, SqliteCameraRepository};
-use crate::repositories::{CameraReader, CameraWriter};
+use crate::infra::{
+    FfmpegRunner, FsFaceImageStore, FsRecordingStore, MediaMtxClient, OpenCvFaceDetector,
+    SqliteCameraRepository,
+};
+use crate::repositories::{CameraReader, CameraWriter, FaceEventRepository};
 use crate::routes::build_router;
 use crate::services::{
-    CameraService, HmacAuthService, LoginRateLimiter, RecordingService, StreamService,
+    CameraService, FaceService, HmacAuthService, LoginRateLimiter, RecordingService, StreamService,
 };
 use crate::state::AppState;
 
@@ -61,7 +65,8 @@ async fn main() {
         }
     };
     let camera_reader: Arc<dyn CameraReader> = sqlite_repo.clone();
-    let camera_writer: Arc<dyn CameraWriter> = sqlite_repo;
+    let camera_writer: Arc<dyn CameraWriter> = sqlite_repo.clone();
+    let face_repo: Arc<dyn FaceEventRepository> = sqlite_repo;
 
     let mediamtx = Arc::new(MediaMtxClient::new(
         config.mediamtx_api_url.clone(),
@@ -99,7 +104,7 @@ async fn main() {
         camera_reader.clone(),
         relay_proxy,
         stream_prober,
-        snapshot_capturer,
+        snapshot_capturer.clone(),
         auth_service.clone(),
     ));
 
@@ -111,18 +116,88 @@ async fn main() {
                 std::process::exit(1);
             }
         };
-    let recording_service = Arc::new(RecordingService::new(camera_reader, recording_store));
+    let recording_service = Arc::new(RecordingService::new(camera_reader.clone(), recording_store));
+
+    let face_detector: Arc<dyn FaceDetector> = Arc::new(OpenCvFaceDetector::new(
+        &config.face_script_path,
+        &config.face_model_path,
+        config.face_score_threshold,
+    ));
+    let face_store: Arc<dyn FaceImageStore> = match FsFaceImageStore::new(&config.faces_dir) {
+        Ok(store) => Arc::new(store),
+        Err(err) => {
+            eprintln!("Gagal inisialisasi folder riwayat wajah: {err}");
+            std::process::exit(1);
+        }
+    };
+    let face_service = Arc::new(FaceService::new(
+        camera_reader.clone(),
+        face_repo,
+        face_detector,
+        face_store,
+        snapshot_capturer,
+    ));
 
     let state = AppState {
         auth_service,
         camera_service: camera_service.clone(),
         stream_service,
         recording_service: recording_service.clone(),
+        face_service: face_service.clone(),
         login_rate_limiter: Arc::new(LoginRateLimiter::new(10, 300)),
         preset_registry,
         cookie_secure: config.cookie_secure,
         session_ttl_secs: config.session_ttl_secs,
     };
+
+    // Background per-camera face detection worker (respects per-camera interval & cooldown).
+    let face_worker_reader = camera_reader;
+    tokio::spawn(async move {
+        let mut last_checked: HashMap<String, Instant> = HashMap::new();
+        let mut last_detected: HashMap<String, Instant> = HashMap::new();
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
+
+        loop {
+            interval.tick().await;
+            let Ok(cameras) = face_worker_reader.list_all().await else {
+                continue;
+            };
+            let now = Instant::now();
+            for cam in cameras {
+                if !cam.enabled || !cam.face_detect_enabled {
+                    continue;
+                }
+                let check_every = Duration::from_secs(cam.face_detect_interval_secs.max(2));
+                if let Some(prev) = last_checked.get(&cam.id) {
+                    if now.duration_since(*prev) < check_every {
+                        continue;
+                    }
+                }
+                let cooldown = Duration::from_secs(cam.face_detect_cooldown_secs.max(3));
+                if let Some(prev_det) = last_detected.get(&cam.id) {
+                    if now.duration_since(*prev_det) < cooldown {
+                        continue;
+                    }
+                }
+                last_checked.insert(cam.id.clone(), now);
+                match face_service.scan_camera_model(&cam).await {
+                    Ok(Some(ev)) => {
+                        info!(
+                            camera = %cam.name,
+                            faces = ev.face_count,
+                            confidence = ev.confidence,
+                            "Wajah terdeteksi dan disimpan ke riwayat"
+                        );
+                        last_detected.insert(cam.id.clone(), Instant::now());
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        warn!(camera = %cam.name, error = %err, "Gagal memindai wajah pada kamera");
+                    }
+                }
+            }
+        }
+    });
 
     // Background per-camera recording quota enforcement (setiap 60 detik).
     tokio::spawn(async move {

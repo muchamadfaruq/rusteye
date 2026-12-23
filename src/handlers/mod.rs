@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod cameras;
+pub mod faces;
 pub mod health;
 pub mod presets;
 pub mod recordings;

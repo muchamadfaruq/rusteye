@@ -19,6 +19,10 @@ pub struct AppConfig {
     pub mediamtx_hls_url: String,
     pub static_dir: String,
     pub recordings_dir: String,
+    pub faces_dir: String,
+    pub face_model_path: String,
+    pub face_script_path: String,
+    pub face_score_threshold: f32,
     pub probe_timeout_secs: u64,
     pub snapshot_timeout_secs: u64,
 }
@@ -38,6 +42,10 @@ impl fmt::Debug for AppConfig {
             .field("mediamtx_hls_url", &self.mediamtx_hls_url)
             .field("static_dir", &self.static_dir)
             .field("recordings_dir", &self.recordings_dir)
+            .field("faces_dir", &self.faces_dir)
+            .field("face_model_path", &self.face_model_path)
+            .field("face_script_path", &self.face_script_path)
+            .field("face_score_threshold", &self.face_score_threshold)
             .field("probe_timeout_secs", &self.probe_timeout_secs)
             .field("snapshot_timeout_secs", &self.snapshot_timeout_secs)
             .finish()
@@ -88,6 +96,12 @@ impl AppConfig {
         let session_ttl_hours = parse_u64_env("SESSION_TTL_HOURS", 168)?;
         let session_ttl_secs = session_ttl_hours.max(1).saturating_mul(3600);
 
+        let face_score_threshold = std::env::var("FACE_SCORE_THRESHOLD")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .map(|v| v.clamp(0.3, 0.98))
+            .unwrap_or(0.55);
+
         Ok(Self {
             bind_addr: env_or_default("BIND_ADDR", "0.0.0.0:8080"),
             database_url: env_or_default("DATABASE_URL", "sqlite:data/rusteye.db?mode=rwc"),
@@ -110,6 +124,13 @@ impl AppConfig {
             )),
             static_dir: env_or_default("STATIC_DIR", "static"),
             recordings_dir: env_or_default("RECORDINGS_DIR", "recordings"),
+            faces_dir: env_or_default("FACES_DIR", "faces"),
+            face_model_path: env_or_default(
+                "FACE_MODEL_PATH",
+                "models/face_detection_yunet_2023mar.onnx",
+            ),
+            face_script_path: env_or_default("FACE_SCRIPT_PATH", "scripts/detect_faces.py"),
+            face_score_threshold,
             probe_timeout_secs: parse_u64_env("PROBE_TIMEOUT_SECS", 10)?.max(2),
             snapshot_timeout_secs: parse_u64_env("SNAPSHOT_TIMEOUT_SECS", 12)?.max(2),
         })

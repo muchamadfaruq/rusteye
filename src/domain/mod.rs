@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod camera;
+pub mod face;
 pub mod ports;
 pub mod preset;
 pub mod probe;
@@ -10,9 +11,13 @@ pub use camera::{
     mask_rtsp_url, validate_rtsp_url, Camera, CameraResponse, CreateCameraInput,
     PublicCameraResponse, StreamProfile, UpdateCameraInput,
 };
+pub use face::{
+    DetectedFace, FaceDetectionOutput, FaceEvent, FaceEventResponse, FaceScanResponse,
+    FaceStatsResponse,
+};
 pub use ports::{
-    AuthService, ProxiedResponse, RecordingStore, RelayProxy, RelaySync, SnapshotCapturer,
-    StreamProber, SyncReport,
+    AuthService, FaceDetector, FaceImageStore, ProxiedResponse, RecordingStore, RelayProxy,
+    RelaySync, SnapshotCapturer, StreamProber, SyncReport,
 };
 pub use preset::{BrandPresetRegistry, BuiltStreamUrls, PresetMetadata, PresetUrlParams};
 pub use probe::ProbeResult;

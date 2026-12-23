@@ -49,6 +49,10 @@ pub struct Camera {
     pub is_public: bool,
     pub record_enabled: bool,
     pub record_max_mb: u64,
+    pub face_detect_enabled: bool,
+    pub face_detect_interval_secs: u64,
+    pub face_detect_cooldown_secs: u64,
+    pub face_max_events: u64,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -69,6 +73,10 @@ impl fmt::Debug for Camera {
             .field("is_public", &self.is_public)
             .field("record_enabled", &self.record_enabled)
             .field("record_max_mb", &self.record_max_mb)
+            .field("face_detect_enabled", &self.face_detect_enabled)
+            .field("face_detect_interval_secs", &self.face_detect_interval_secs)
+            .field("face_detect_cooldown_secs", &self.face_detect_cooldown_secs)
+            .field("face_max_events", &self.face_max_events)
             .field("created_at", &self.created_at)
             .field("updated_at", &self.updated_at)
             .finish()
@@ -121,6 +129,10 @@ pub struct CreateCameraInput {
     pub is_public: Option<bool>,
     pub record_enabled: Option<bool>,
     pub record_max_mb: Option<u64>,
+    pub face_detect_enabled: Option<bool>,
+    pub face_detect_interval_secs: Option<u64>,
+    pub face_detect_cooldown_secs: Option<u64>,
+    pub face_max_events: Option<u64>,
 }
 
 impl fmt::Debug for CreateCameraInput {
@@ -138,6 +150,10 @@ impl fmt::Debug for CreateCameraInput {
             .field("is_public", &self.is_public)
             .field("record_enabled", &self.record_enabled)
             .field("record_max_mb", &self.record_max_mb)
+            .field("face_detect_enabled", &self.face_detect_enabled)
+            .field("face_detect_interval_secs", &self.face_detect_interval_secs)
+            .field("face_detect_cooldown_secs", &self.face_detect_cooldown_secs)
+            .field("face_max_events", &self.face_max_events)
             .finish()
     }
 }
@@ -154,6 +170,10 @@ pub struct UpdateCameraInput {
     pub is_public: Option<bool>,
     pub record_enabled: Option<bool>,
     pub record_max_mb: Option<u64>,
+    pub face_detect_enabled: Option<bool>,
+    pub face_detect_interval_secs: Option<u64>,
+    pub face_detect_cooldown_secs: Option<u64>,
+    pub face_max_events: Option<u64>,
 }
 
 impl fmt::Debug for UpdateCameraInput {
@@ -175,6 +195,10 @@ impl fmt::Debug for UpdateCameraInput {
             .field("is_public", &self.is_public)
             .field("record_enabled", &self.record_enabled)
             .field("record_max_mb", &self.record_max_mb)
+            .field("face_detect_enabled", &self.face_detect_enabled)
+            .field("face_detect_interval_secs", &self.face_detect_interval_secs)
+            .field("face_detect_cooldown_secs", &self.face_detect_cooldown_secs)
+            .field("face_max_events", &self.face_max_events)
             .finish()
     }
 }
@@ -192,6 +216,10 @@ pub struct CameraResponse {
     pub is_public: bool,
     pub record_enabled: bool,
     pub record_max_mb: u64,
+    pub face_detect_enabled: bool,
+    pub face_detect_interval_secs: u64,
+    pub face_detect_cooldown_secs: u64,
+    pub face_max_events: u64,
     pub created_at: String,
     pub updated_at: String,
     pub whep_sub_url: String,
@@ -221,6 +249,10 @@ impl From<&Camera> for CameraResponse {
             is_public: cam.is_public,
             record_enabled: cam.record_enabled,
             record_max_mb: cam.record_max_mb,
+            face_detect_enabled: cam.face_detect_enabled,
+            face_detect_interval_secs: cam.face_detect_interval_secs,
+            face_detect_cooldown_secs: cam.face_detect_cooldown_secs,
+            face_max_events: cam.face_max_events,
             created_at: cam.created_at.clone(),
             updated_at: cam.updated_at.clone(),
             whep_sub_url: format!("/stream/whep/{}/{sub_profile}", cam.id),
@@ -412,6 +444,10 @@ mod tests {
             is_public: false,
             record_enabled: false,
             record_max_mb: 1024,
+            face_detect_enabled: false,
+            face_detect_interval_secs: 3,
+            face_detect_cooldown_secs: 15,
+            face_max_events: 200,
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
         };

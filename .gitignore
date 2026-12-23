@@ -6,10 +6,15 @@
 .env
 /data
 /recordings
+/faces
 
 # Auto-generated TLS certificates (MediaMTX MoQ)
 auto.crt
 auto.key
+
+# Python cache
+__pycache__/
+*.pyc
 
 # OS files
 .DS_Store

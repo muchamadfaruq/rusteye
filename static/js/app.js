@@ -32,6 +32,15 @@ window.rustEyeApp = function () {
     activeRecording: null,
     cleaningRecordings: false,
 
+    // Face Detection & History
+    faceEvents: [],
+    faceStats: null,
+    selectedFaceCameraId: "",
+    loadingFaces: false,
+    scanningFaceCameraId: null,
+    activeFaceEvent: null,
+    _facePollTimer: null,
+
     // Live players registry (not reactive Proxy issues)
     _gridPlayers: {},
     _focusPlayer: null,
@@ -62,6 +71,10 @@ window.rustEyeApp = function () {
       is_public: false,
       record_enabled: false,
       record_max_mb: 1024,
+      face_detect_enabled: false,
+      face_detect_interval_secs: 3,
+      face_detect_cooldown_secs: 15,
+      face_max_events: 200,
     },
     helperForm: {
       host: "",
@@ -93,6 +106,7 @@ window.rustEyeApp = function () {
       window.addEventListener("keydown", (e) => {
         if (e.key === "Escape") {
           if (this.focusCamera) this.closeFocus();
+          else if (this.activeFaceEvent) this.activeFaceEvent = null;
           else if (this.showLoginModal) this.showLoginModal = false;
           else if (this.showCameraForm) this.closeCameraForm();
           else if (this.deleteTarget) this.deleteTarget = null;
@@ -100,6 +114,14 @@ window.rustEyeApp = function () {
           this.stepFocusCamera(1);
         } else if (this.focusCamera && e.key === "ArrowLeft") {
           this.stepFocusCamera(-1);
+        }
+      });
+
+      window.addEventListener("hashchange", () => {
+        if (!this.authenticated) return;
+        const hashTab = window.location.hash.replace(/^#/, "");
+        if (["live", "cameras", "recordings", "faces", "settings"].includes(hashTab) && hashTab !== this.activeTab) {
+          this.switchTab(hashTab);
         }
       });
 
@@ -164,8 +186,20 @@ window.rustEyeApp = function () {
       }
     },
 
+    _resolveInitialTab() {
+      const valid = ["live", "cameras", "recordings", "faces", "settings"];
+      const hashTab = window.location.hash.replace(/^#/, "");
+      if (valid.includes(hashTab)) return hashTab;
+      const savedTab = localStorage.getItem("rusteye_tab");
+      if (valid.includes(savedTab)) return savedTab;
+      return "live";
+    },
+
     async loadPublicView() {
       this.activeTab = "live";
+      if (window.location.hash) {
+        window.history.replaceState(null, "", window.location.pathname);
+      }
       this.destroyAllGridPlayers();
       await this.fetchPublicCameras();
       this.$nextTick(() => this.syncGridPlayers());
@@ -230,6 +264,7 @@ window.rustEyeApp = function () {
     },
 
     async logout() {
+      this.stopFacePolling();
       try {
         await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
       } catch (_) {}
@@ -244,9 +279,8 @@ window.rustEyeApp = function () {
 
     async loadInitialData() {
       await Promise.all([this.fetchPresets(), this.fetchCameras(), this.fetchServerInfo()]);
-      if (this.activeTab === "live") {
-        this.$nextTick(() => this.syncGridPlayers());
-      }
+      const targetTab = this._resolveInitialTab();
+      this.switchTab(targetTab);
     },
 
     async fetchPresets() {
@@ -341,7 +375,20 @@ window.rustEyeApp = function () {
     },
 
     switchTab(tab) {
+      const valid = ["live", "cameras", "recordings", "faces", "settings"];
+      if (!valid.includes(tab)) {
+        tab = "live";
+      }
       this.activeTab = tab;
+      if (this.authenticated) {
+        localStorage.setItem("rusteye_tab", tab);
+        if (window.location.hash !== `#${tab}`) {
+          window.history.replaceState(null, "", `#${tab}`);
+        }
+      }
+      if (tab !== "faces") {
+        this.stopFacePolling();
+      }
       if (tab === "live") {
         this.$nextTick(() => this.syncGridPlayers());
       } else {
@@ -350,6 +397,9 @@ window.rustEyeApp = function () {
           this.fetchServerInfo();
         } else if (tab === "recordings") {
           this.loadRecordingsTab();
+        } else if (tab === "faces") {
+          this.loadFacesTab();
+          this.startFacePolling();
         }
       }
     },
@@ -552,6 +602,10 @@ window.rustEyeApp = function () {
         is_public: false,
         record_enabled: false,
         record_max_mb: 1024,
+        face_detect_enabled: false,
+        face_detect_interval_secs: 3,
+        face_detect_cooldown_secs: 15,
+        face_max_events: 200,
       };
       this.helperForm = {
         host: "",
@@ -609,6 +663,10 @@ window.rustEyeApp = function () {
         is_public: Boolean(cam.is_public),
         record_enabled: Boolean(cam.record_enabled),
         record_max_mb: Number(cam.record_max_mb) || 1024,
+        face_detect_enabled: Boolean(cam.face_detect_enabled),
+        face_detect_interval_secs: Number(cam.face_detect_interval_secs) || 3,
+        face_detect_cooldown_secs: Number(cam.face_detect_cooldown_secs) || 15,
+        face_max_events: Number(cam.face_max_events) || 200,
       };
       this.helperForm = {
         host: parsedMain ? parsedMain.host : "",
@@ -728,6 +786,10 @@ window.rustEyeApp = function () {
               is_public: this.cameraForm.is_public,
               record_enabled: this.cameraForm.record_enabled,
               record_max_mb: Math.max(50, Number(this.cameraForm.record_max_mb) || 1024),
+              face_detect_enabled: this.cameraForm.face_detect_enabled,
+              face_detect_interval_secs: Math.min(60, Math.max(2, Number(this.cameraForm.face_detect_interval_secs) || 3)),
+              face_detect_cooldown_secs: Math.min(300, Math.max(3, Number(this.cameraForm.face_detect_cooldown_secs) || 15)),
+              face_max_events: Math.min(5000, Math.max(10, Number(this.cameraForm.face_max_events) || 200)),
             }
           : {
               name: this.cameraForm.name.trim(),
@@ -739,6 +801,10 @@ window.rustEyeApp = function () {
               is_public: this.cameraForm.is_public,
               record_enabled: this.cameraForm.record_enabled,
               record_max_mb: Math.max(50, Number(this.cameraForm.record_max_mb) || 1024),
+              face_detect_enabled: this.cameraForm.face_detect_enabled,
+              face_detect_interval_secs: Math.min(60, Math.max(2, Number(this.cameraForm.face_detect_interval_secs) || 3)),
+              face_detect_cooldown_secs: Math.min(300, Math.max(3, Number(this.cameraForm.face_detect_cooldown_secs) || 15)),
+              face_max_events: Math.min(5000, Math.max(10, Number(this.cameraForm.face_max_events) || 200)),
             };
 
         const resp = await this.apiFetch(url, {
@@ -1028,6 +1094,141 @@ window.rustEyeApp = function () {
         });
       } catch (_) {
         return iso;
+      }
+    },
+
+    // Face Detection History Tab
+    startFacePolling() {
+      this.stopFacePolling();
+      this._facePollTimer = setInterval(() => {
+        if (!this.authenticated || this.activeTab !== "faces") {
+          this.stopFacePolling();
+          return;
+        }
+        this.fetchFaceStats();
+        this.fetchFaceEvents(true);
+      }, 5000);
+    },
+
+    stopFacePolling() {
+      if (this._facePollTimer) {
+        clearInterval(this._facePollTimer);
+        this._facePollTimer = null;
+      }
+    },
+
+    async loadFacesTab() {
+      await Promise.all([this.fetchFaceStats(), this.fetchFaceEvents(false)]);
+    },
+
+    async fetchFaceStats() {
+      try {
+        const resp = await this.apiFetch("/api/faces/stats");
+        if (resp.ok) {
+          this.faceStats = await resp.json();
+        }
+      } catch (_) {}
+    },
+
+    async fetchFaceEvents(silent = false) {
+      if (!silent) {
+        this.loadingFaces = true;
+      }
+      try {
+        const params = new URLSearchParams({ limit: "80" });
+        if (this.selectedFaceCameraId) {
+          params.set("camera_id", this.selectedFaceCameraId);
+        }
+        const resp = await this.apiFetch(`/api/faces?${params.toString()}`);
+        if (resp.ok) {
+          this.faceEvents = await resp.json();
+        } else if (!silent) {
+          this.faceEvents = [];
+        }
+      } catch (_) {
+        if (!silent) {
+          this.faceEvents = [];
+        }
+      } finally {
+        if (!silent) {
+          this.loadingFaces = false;
+        }
+      }
+    },
+
+    async selectFaceCameraFilter(cameraId) {
+      this.selectedFaceCameraId = cameraId;
+      await this.fetchFaceEvents();
+    },
+
+    async scanCameraFacesNow(cameraId) {
+      const targetId = cameraId || this.selectedFaceCameraId || (this.cameras[0] ? this.cameras[0].id : "");
+      if (!targetId) {
+        this.showToast("Belum ada kamera untuk dipindai", "info");
+        return;
+      }
+      this.scanningFaceCameraId = targetId;
+      try {
+        const resp = await this.apiFetch(`/api/faces/scan/${encodeURIComponent(targetId)}`, {
+          method: "POST",
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          this.showToast(data.error || "Gagal memindai wajah", "error");
+          return;
+        }
+        if (data.detected) {
+          const pct = data.confidence ? `${Math.round(data.confidence * 100)}%` : "";
+          this.showToast(`Terdeteksi ${data.face_count} wajah ${pct ? "(" + pct + ")" : ""}!`, "success");
+          await this.loadFacesTab();
+        } else {
+          this.showToast("Tidak ada wajah terdeteksi pada frame saat ini", "info");
+        }
+      } catch (err) {
+        this.showToast(err.message || "Gagal memindai wajah", "error");
+      } finally {
+        this.scanningFaceCameraId = null;
+      }
+    },
+
+    async deleteFaceEvent(ev) {
+      try {
+        const resp = await this.apiFetch(`/api/faces/${encodeURIComponent(ev.id)}`, {
+          method: "DELETE",
+        });
+        if (!resp.ok && resp.status !== 204) {
+          const data = await resp.json().catch(() => ({}));
+          this.showToast(data.error || "Gagal menghapus riwayat wajah", "error");
+          return;
+        }
+        if (this.activeFaceEvent && this.activeFaceEvent.id === ev.id) {
+          this.activeFaceEvent = null;
+        }
+        this.showToast("Foto riwayat wajah dihapus", "success");
+        await this.loadFacesTab();
+      } catch (err) {
+        this.showToast(err.message || "Gagal menghapus riwayat wajah", "error");
+      }
+    },
+
+    async clearFaceHistory() {
+      const label = this.selectedFaceCameraId ? "kamera ini" : "semua kamera";
+      if (!window.confirm(`Hapus seluruh riwayat foto wajah untuk ${label}?`)) return;
+      try {
+        const params = this.selectedFaceCameraId
+          ? `?camera_id=${encodeURIComponent(this.selectedFaceCameraId)}`
+          : "";
+        const resp = await this.apiFetch(`/api/faces${params}`, { method: "DELETE" });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          this.showToast(data.error || "Gagal menghapus riwayat wajah", "error");
+          return;
+        }
+        this.activeFaceEvent = null;
+        this.showToast(`${data.deleted || 0} riwayat wajah berhasil dihapus`, "success");
+        await this.loadFacesTab();
+      } catch (err) {
+        this.showToast(err.message || "Gagal menghapus riwayat wajah", "error");
       }
     },
 
