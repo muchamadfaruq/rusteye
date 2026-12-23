@@ -108,11 +108,19 @@ impl RecordingService {
             .await?
             .ok_or_else(|| AppError::NotFound("Kamera tidak ditemukan".to_string()))?;
 
-        let _ = self.sync_camera_index(&camera.id).await;
-        let records = self
+        let mut records = self
             .segment_repo
             .list_segments_filtered(&camera.id, &filter)
             .await?;
+
+        // Only run on-demand sync if index is completely empty (initial boot before first 60s tick)
+        if records.is_empty() && filter.from.is_none() && filter.to.is_none() && filter.offset == 0 {
+            let _ = self.sync_camera_index(&camera.id).await;
+            records = self
+                .segment_repo
+                .list_segments_filtered(&camera.id, &filter)
+                .await?;
+        }
 
         Ok(records
             .into_iter()
