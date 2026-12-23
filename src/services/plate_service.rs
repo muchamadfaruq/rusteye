@@ -289,17 +289,23 @@ impl PlateService {
     }
 }
 
-/// Returns true if two normalized plate strings are identical or differ by at most 1 character
-/// (handles minor OCR jitter on parked vehicles such as `DK 5458 CA` vs `DK 5458 GA`).
+/// Returns true if two normalized plate strings are identical, differ by at most 1 character,
+/// or share the exact same 4-digit numeric core (handles OCR jitter on parked vehicles such as
+/// `R 1859 DT`, `B 1859 DI`, `K 1859 DT`).
 fn is_same_or_similar_plate(a: &str, b: &str) -> bool {
     if a == b {
         return true;
     }
     let ca: Vec<char> = a.chars().filter(|c| !c.is_whitespace()).collect();
     let cb: Vec<char> = b.chars().filter(|c| !c.is_whitespace()).collect();
-    if ca.len() != cb.len() || ca.len() < 4 {
-        return false;
+    if ca.len() == cb.len() && ca.len() >= 4 {
+        let diffs = ca.iter().zip(cb.iter()).filter(|(x, y)| x != y).count();
+        if diffs <= 1 {
+            return true;
+        }
     }
-    let diffs = ca.iter().zip(cb.iter()).filter(|(x, y)| x != y).count();
-    diffs <= 1
+    // Same 4-digit core number on the same camera within parked TTL (e.g. `1859`)
+    let da: String = ca.iter().filter(|c| c.is_ascii_digit()).collect();
+    let db: String = cb.iter().filter(|c| c.is_ascii_digit()).collect();
+    da.len() == 4 && da == db
 }
