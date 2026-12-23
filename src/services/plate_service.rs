@@ -114,11 +114,14 @@ impl PlateService {
         })
     }
 
-    pub async fn scan_camera_model(&self, camera: &Camera) -> AppResult<Vec<PlateEventResponse>> {
-        let frame_bytes = self.capture_for_detection(camera).await?;
+    pub async fn scan_camera_frame(
+        &self,
+        camera: &Camera,
+        frame_bytes: &[u8],
+    ) -> AppResult<Vec<PlateEventResponse>> {
         let detection = self
             .detector
-            .detect_plates_for_camera(&camera.id, &frame_bytes, true)
+            .detect_plates_for_camera(&camera.id, frame_bytes, true)
             .await?;
         self.record_scan_timestamp().await;
 

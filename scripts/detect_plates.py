@@ -7,6 +7,7 @@ with Indonesian license plate normalization (e.g. `B 1234 ABC`).
 """
 import base64
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -69,7 +70,7 @@ def normalize_plate(raw_text):
 
     if prefix not in ID_PREFIXES:
         return None
-    if not re.match(r"^\d{1,4}$", digits):
+    if not re.match(r"^[1-9]\d{0,3}$", digits):
         return None
     # Reject year-like OSD numbers (e.g. 2024..2030) with empty/OSD suffix
     if digits in {"2024", "2025", "2026", "2027", "2028", "2029", "2030"} and (not suffix or suffix in OSD_BLACKLIST):
@@ -107,10 +108,79 @@ def run_tesseract(binary_img, psm="6"):
         return ""
 
 
+CCT_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+
 class PlateEngine:
-    def __init__(self):
+    def __init__(
+        self,
+        model_path="models/plate_detector_yolov9t.onnx",
+        ocr_model_path="models/plate_ocr_cct_global.onnx",
+    ):
         self.has_tesseract = shutil.which("tesseract") is not None
         self.prev_gray = {}
+        self.yolo_net = None
+        self.ocr_net = None
+        self.yolo_size = 384
+
+        if os.path.isfile(model_path):
+            try:
+                self.yolo_net = cv2.dnn.readNetFromONNX(model_path)
+            except Exception as exc:
+                sys.stderr.write(f"YOLOv9 plate model unavailable, falling back to contours: {exc}\n")
+
+        if os.path.isfile(ocr_model_path):
+            try:
+                self.ocr_net = cv2.dnn.readNetFromONNX(ocr_model_path)
+            except Exception as exc:
+                sys.stderr.write(f"CCT plate OCR model unavailable, falling back to tesseract: {exc}\n")
+
+    def _detect_with_yolo(self, img, conf_threshold=0.35):
+        h, w = img.shape[:2]
+        size = self.yolo_size
+        scale = min(size / float(w), size / float(h))
+        nw, nh = int(round(w * scale)), int(round(h * scale))
+        resized = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_LINEAR)
+
+        canvas = np.full((size, size, 3), 114, dtype=np.uint8)
+        pad_x = (size - nw) // 2
+        pad_y = (size - nh) // 2
+        canvas[pad_y : pad_y + nh, pad_x : pad_x + nw] = resized
+
+        blob = cv2.dnn.blobFromImage(
+            canvas, scalefactor=1.0 / 255.0, size=(size, size), swapRB=True, crop=False
+        )
+        self.yolo_net.setInput(blob)
+        out = self.yolo_net.forward()
+        if out is None or out.size == 0:
+            return []
+
+        rows = out.reshape(-1, 7)
+        results = []
+        for row in rows:
+            score = float(row[6])
+            if score < conf_threshold:
+                continue
+            x1 = (float(row[1]) - pad_x) / scale
+            y1 = (float(row[2]) - pad_y) / scale
+            x2 = (float(row[3]) - pad_x) / scale
+            y2 = (float(row[4]) - pad_y) / scale
+
+            # Slight 6% padding for clean OCR edges
+            bw = x2 - x1
+            bh = y2 - y1
+            if bw < 16 or bh < 8:
+                continue
+            px = bw * 0.06
+            py = bh * 0.06
+            ix1 = int(max(0, round(x1 - px)))
+            iy1 = int(max(0, round(y1 - py)))
+            ix2 = int(min(w, round(x2 + px)))
+            iy2 = int(min(h, round(y2 + py)))
+            if ix2 > ix1 and iy2 > iy1:
+                results.append((score, ix1, iy1, ix2 - ix1, iy2 - iy1))
+
+        results.sort(key=lambda r: r[0], reverse=True)
+        return [(x, y, bw, bh) for (_, x, y, bw, bh) in results[:10]]
 
     def _has_motion(self, camera_id, img):
         small = cv2.resize(img, (160, 90), interpolation=cv2.INTER_AREA)
@@ -167,7 +237,42 @@ class PlateEngine:
         candidates.sort(key=lambda c: c[0], reverse=True)
         return [(x, y, bw, bh) for (_, x, y, bw, bh) in candidates[:12]]
 
+    def _ocr_with_cct(self, crop, min_char_conf=0.65):
+        if self.ocr_net is None or crop is None or crop.size == 0:
+            return None
+        try:
+            rgb = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
+            resized = cv2.resize(rgb, (128, 64), interpolation=cv2.INTER_LINEAR).astype(np.uint8)
+            blob = np.expand_dims(resized, axis=0)
+            self.ocr_net.setInput(blob)
+            out = self.ocr_net.forward()
+            probs = out.reshape(9, len(CCT_ALPHABET))
+            idx = np.argmax(probs, axis=1)
+            max_probs = np.max(probs, axis=1)
+            chars = []
+            confs = []
+            for i, p in zip(idx, max_probs):
+                ch = CCT_ALPHABET[int(i)]
+                if ch != "_":
+                    chars.append(ch)
+                    confs.append(float(p))
+            if not chars or (sum(confs) / len(confs)) < min_char_conf:
+                return None
+            raw_text = "".join(chars)
+            return normalize_plate(raw_text)
+        except Exception:
+            return None
+
     def _ocr_crop(self, crop):
+        # 1. Prefer CCT Global ONNX Plate OCR (fast, accurate on 2-line Indonesian motorcycle plates)
+        cct_plate = self._ocr_with_cct(crop)
+        if cct_plate:
+            return cct_plate
+
+        if not self.has_tesseract:
+            return None
+
+        # 2. Fallback to Tesseract OCR
         _ch, cw = crop.shape[:2]
         gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
         scale = 3.0 if cw < 140 else (2.0 if cw < 240 else 1.0)
@@ -188,7 +293,7 @@ class PlateEngine:
         return None
 
     def process_jpeg(self, raw_bytes, camera_id="", motion_check=False):
-        if not raw_bytes or not self.has_tesseract:
+        if not raw_bytes or (self.ocr_net is None and not self.has_tesseract):
             return {"plates": [], "annotated_jpeg_b64": "", "skipped_static": False}
 
         arr = np.frombuffer(raw_bytes, dtype=np.uint8)
@@ -200,7 +305,10 @@ class PlateEngine:
             return {"plates": [], "annotated_jpeg_b64": "", "skipped_static": True}
 
         h, w = img.shape[:2]
-        candidates = self._find_plate_candidates(img)
+        if self.yolo_net is not None:
+            candidates = self._detect_with_yolo(img, conf_threshold=0.35)
+        else:
+            candidates = self._find_plate_candidates(img)
         if not candidates:
             return {"plates": [], "annotated_jpeg_b64": "", "skipped_static": False}
 

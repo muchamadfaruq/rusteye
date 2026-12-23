@@ -108,11 +108,14 @@ impl FaceService {
         })
     }
 
-    pub async fn scan_camera_model(&self, camera: &Camera) -> AppResult<Option<FaceEventResponse>> {
-        let frame_bytes = self.capture_for_detection(camera).await?;
+    pub async fn scan_camera_frame(
+        &self,
+        camera: &Camera,
+        frame_bytes: &[u8],
+    ) -> AppResult<Option<FaceEventResponse>> {
         let detection = self
             .detector
-            .detect_faces_for_camera(&camera.id, &frame_bytes, true)
+            .detect_faces_for_camera(&camera.id, frame_bytes, true)
             .await?;
         self.record_scan_timestamp().await;
 

@@ -20,7 +20,7 @@ use crate::config::AppConfig;
 use crate::domain::{
     AuthService, BrandPresetRegistry, ClipExporter, FaceDetector, FaceImageStore, PlateDetector,
     PlateImageStore, RecordingStore, RelayProxy, RelaySync, SnapshotCapturer, StreamProber,
-    ThumbnailGenerator,
+    StreamProfile, ThumbnailGenerator,
 };
 use crate::infra::{
     FfmpegRunner, FsFaceImageStore, FsPlateImageStore, FsRecordingStore, MediaMtxClient,
@@ -167,7 +167,7 @@ async fn main() {
         plate_repo,
         plate_detector,
         plate_store,
-        snapshot_capturer,
+        snapshot_capturer.clone(),
     ));
 
     let state = AppState {
@@ -183,32 +183,50 @@ async fn main() {
         session_ttl_secs: config.session_ttl_secs,
     };
 
-    // Background parallel per-camera face detection worker (smart cooldown + non-blocking per camera).
-    let face_worker_reader = camera_reader.clone();
+    // Unified parallel per-camera AI worker: captures 1 shared snapshot per camera
+    // and runs face detection and/or license plate detection without opening duplicate RTSP streams.
+    let ai_worker_reader = camera_reader;
+    let ai_snapshot = snapshot_capturer;
     tokio::spawn(async move {
-        let mut last_checked: HashMap<String, Instant> = HashMap::new();
+        let mut last_face_checked: HashMap<String, Instant> = HashMap::new();
+        let mut last_plate_checked: HashMap<String, Instant> = HashMap::new();
         let in_flight: Arc<tokio::sync::Mutex<HashSet<String>>> =
             Arc::new(tokio::sync::Mutex::new(HashSet::new()));
         let mut interval = tokio::time::interval(Duration::from_secs(1));
 
         loop {
             interval.tick().await;
-            let Ok(cameras) = face_worker_reader.list_all().await else {
+            let Ok(cameras) = ai_worker_reader.list_all().await else {
                 continue;
             };
             let now = Instant::now();
             for cam in cameras {
-                if !cam.enabled || !cam.face_detect_enabled {
+                if !cam.enabled || (!cam.face_detect_enabled && !cam.plate_detect_enabled) {
                     continue;
                 }
-                let check_every = Duration::from_secs(cam.face_detect_interval_secs.max(2));
-                if let Some(prev) = last_checked.get(&cam.id) {
-                    if now.duration_since(*prev) < check_every {
-                        continue;
-                    }
+
+                let face_due = cam.face_detect_enabled
+                    && last_face_checked
+                        .get(&cam.id)
+                        .map(|prev| {
+                            now.duration_since(*prev)
+                                >= Duration::from_secs(cam.face_detect_interval_secs.max(2))
+                        })
+                        .unwrap_or(true);
+
+                let plate_due = cam.plate_detect_enabled
+                    && last_plate_checked
+                        .get(&cam.id)
+                        .map(|prev| {
+                            now.duration_since(*prev)
+                                >= Duration::from_secs(cam.plate_detect_interval_secs.max(2))
+                        })
+                        .unwrap_or(true);
+
+                if !face_due && !plate_due {
+                    continue;
                 }
 
-                // Skip if a scan for this camera is already running
                 {
                     let mut guard = in_flight.lock().await;
                     if !guard.insert(cam.id.clone()) {
@@ -216,78 +234,57 @@ async fn main() {
                     }
                 }
 
-                last_checked.insert(cam.id.clone(), now);
-                let svc = face_service.clone();
+                if face_due {
+                    last_face_checked.insert(cam.id.clone(), now);
+                }
+                if plate_due {
+                    last_plate_checked.insert(cam.id.clone(), now);
+                }
+
+                let snap = ai_snapshot.clone();
+                let f_svc = face_service.clone();
+                let p_svc = plate_service.clone();
                 let flight = in_flight.clone();
                 tokio::spawn(async move {
                     let cam_id = cam.id.clone();
-                    match svc.scan_camera_model(&cam).await {
-                        Ok(Some(ev)) => {
-                            info!(
-                                camera = %cam.name,
-                                faces = ev.face_count,
-                                confidence = ev.confidence,
-                                "Wajah terdeteksi dan disimpan ke riwayat"
-                            );
-                        }
-                        Ok(None) => {}
-                        Err(err) => {
-                            warn!(camera = %cam.name, error = %err, "Gagal memindai wajah pada kamera");
-                        }
-                    }
-                    flight.lock().await.remove(&cam_id);
-                });
-            }
-        }
-    });
-
-    // Background parallel per-camera license plate (ALPR) worker.
-    let plate_worker_reader = camera_reader;
-    tokio::spawn(async move {
-        let mut last_checked: HashMap<String, Instant> = HashMap::new();
-        let in_flight: Arc<tokio::sync::Mutex<HashSet<String>>> =
-            Arc::new(tokio::sync::Mutex::new(HashSet::new()));
-        let mut interval = tokio::time::interval(Duration::from_secs(1));
-
-        loop {
-            interval.tick().await;
-            let Ok(cameras) = plate_worker_reader.list_all().await else {
-                continue;
-            };
-            let now = Instant::now();
-            for cam in cameras {
-                if !cam.enabled || !cam.plate_detect_enabled {
-                    continue;
-                }
-                let check_every = Duration::from_secs(cam.plate_detect_interval_secs.max(2));
-                if let Some(prev) = last_checked.get(&cam.id) {
-                    if now.duration_since(*prev) < check_every {
-                        continue;
-                    }
-                }
-                {
-                    let mut guard = in_flight.lock().await;
-                    if !guard.insert(cam.id.clone()) {
-                        continue;
-                    }
-                }
-                last_checked.insert(cam.id.clone(), now);
-                let svc = plate_service.clone();
-                let flight = in_flight.clone();
-                tokio::spawn(async move {
-                    let cam_id = cam.id.clone();
-                    match svc.scan_camera_model(&cam).await {
-                        Ok(events) => {
-                            for ev in events {
-                                info!(
-                                    camera = %cam.name,
-                                    plate = %ev.plate_number,
-                                    "Plat nomor kendaraan terdeteksi dan disimpan"
-                                );
+                    let url = cam.stream_url_for(StreamProfile::Main);
+                    match snap.capture_jpeg(url).await {
+                        Ok(frame_bytes) => {
+                            if face_due {
+                                match f_svc.scan_camera_frame(&cam, &frame_bytes).await {
+                                    Ok(Some(ev)) => {
+                                        info!(
+                                            camera = %cam.name,
+                                            faces = ev.face_count,
+                                            confidence = ev.confidence,
+                                            "Wajah terdeteksi dan disimpan ke riwayat"
+                                        );
+                                    }
+                                    Ok(None) => {}
+                                    Err(err) => {
+                                        warn!(camera = %cam.name, error = %err, "Gagal memindai wajah pada kamera");
+                                    }
+                                }
+                            }
+                            if plate_due {
+                                match p_svc.scan_camera_frame(&cam, &frame_bytes).await {
+                                    Ok(events) => {
+                                        for ev in events {
+                                            info!(
+                                                camera = %cam.name,
+                                                plate = %ev.plate_number,
+                                                "Plat nomor kendaraan terdeteksi dan disimpan"
+                                            );
+                                        }
+                                    }
+                                    Err(err) => {
+                                        warn!(camera = %cam.name, error = %err, "Gagal memindai plat nomor pada kamera");
+                                    }
+                                }
                             }
                         }
                         Err(err) => {
-                            warn!(camera = %cam.name, error = %err, "Gagal memindai plat nomor pada kamera");
+                            warn!(camera = %cam.name, error = %err, "Gagal mengambil snapshot AI pada kamera");
                         }
                     }
                     flight.lock().await.remove(&cam_id);
