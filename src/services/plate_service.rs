@@ -147,22 +147,32 @@ impl PlateService {
             return Ok(Vec::new());
         }
 
-        let cooldown = Duration::from_secs(camera.plate_detect_cooldown_secs.max(3));
+        // Keep parked-vehicle memory for at least 10 minutes (600s) so static frames
+        // skipped by motion pre-filter never cause a parked car/motorcycle to re-trigger.
+        let parked_ttl = Duration::from_secs(camera.plate_detect_cooldown_secs.max(600));
         let now = Instant::now();
         let mut saved_events = Vec::new();
 
         for (plate_number, (plate, detection)) in best_by_plate {
             let should_save = {
                 let mut map = self.recent_plates.lock().await;
-                // Only expire plates that have NOT been seen for >= cooldown (vehicle left).
-                // If a parked vehicle is still visible, refresh its `last_seen` timestamp and skip saving duplicates!
-                map.retain(|_, last_seen| now.duration_since(*last_seen) < cooldown);
-                let key = (camera.id.clone(), plate_number);
-                if let Some(last_seen) = map.get_mut(&key) {
-                    *last_seen = now;
+                map.retain(|_, last_seen| now.duration_since(*last_seen) < parked_ttl);
+
+                // Match exact plate OR 1-character OCR jitter (e.g. DK 5458 CA vs DK 5458 GA) on same camera
+                let existing_key = map
+                    .keys()
+                    .find(|(cid, prev_plate)| {
+                        cid == &camera.id && is_same_or_similar_plate(prev_plate, &plate_number)
+                    })
+                    .cloned();
+
+                if let Some(k) = existing_key {
+                    if let Some(last_seen) = map.get_mut(&k) {
+                        *last_seen = now;
+                    }
                     false
                 } else {
-                    map.insert(key, now);
+                    map.insert((camera.id.clone(), plate_number), now);
                     true
                 }
             };
@@ -277,4 +287,19 @@ impl PlateService {
         }
         Ok(count)
     }
+}
+
+/// Returns true if two normalized plate strings are identical or differ by at most 1 character
+/// (handles minor OCR jitter on parked vehicles such as `DK 5458 CA` vs `DK 5458 GA`).
+fn is_same_or_similar_plate(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let ca: Vec<char> = a.chars().filter(|c| !c.is_whitespace()).collect();
+    let cb: Vec<char> = b.chars().filter(|c| !c.is_whitespace()).collect();
+    if ca.len() != cb.len() || ca.len() < 4 {
+        return false;
+    }
+    let diffs = ca.iter().zip(cb.iter()).filter(|(x, y)| x != y).count();
+    diffs <= 1
 }
