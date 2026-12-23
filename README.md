@@ -13,6 +13,9 @@
   - Bila diaktifkan pada kamera tertentu, MediaMTX merekam *Main Stream* menjadi segmen `.mp4` (fMP4) per 5 menit **tanpa re-encode CPU**.
   - Batas maksimal ukuran penyimpanan (`record_max_mb`, `50 MB`–`1 TB`) dapat diatur **berbeda untuk tiap kamera**; file paling lama otomatis terhapus setiap 60 detik bila melebihi kuota.
   - Dilengkapi tab **Rekaman** (khusus admin) untuk memantau kuota, memutar klip langsung di browser (*HTTP Range seeking*), mengunduh MP4, atau menghapus klip manual.
+- **Deteksi Wajah Otomatis & Riwayat Wajah (Opsional per Kamera):**
+  - Menggunakan model **OpenCV YuNet ONNX** (`opencv-python-headless`, ringan tanpa GUI/GTK bloat) dengan fallback Haar Cascade otomatis.
+  - Scan berkala otomatis pada *Main Stream* per kamera, menyimpan crop wajah + frame ber-bounding box ke galeri tab **Wajah**, lengkap dengan auto-prune sesuai batas event.
 - **Hemat Kuota & Baterai di HP:** Tampilan grid default menggunakan **Sub Stream (SD)** dan otomatis beralih ke **Main Stream (HD)** saat kamera dibuka dalam mode fokus / fullscreen.
 - **Mobile-First & PWA:** Tema gelap default, *bottom navigation bar* ramah jempol di HP (`Live`, `Kamera`, `Rekaman`, `Setelan`), tombol sentuh minimal `44×44px`, swipe pindah kamera, *bottom sheet* form, *skeleton loading*, *toast notification*, dan dapat di-install ke *home screen* HP sebagai aplikasi **RustEye**.
 - **Keamanan Berlapis:**
@@ -49,11 +52,17 @@ rusteye/
 ├── migrations/
 │   ├── 0001_create_cameras.sql
 │   ├── 0002_add_is_public.sql
-│   └── 0003_add_recording_settings.sql
+│   ├── 0003_add_recording_settings.sql
+│   └── 0004_add_face_detection.sql
+├── scripts/               # Helper deteksi wajah OpenCV (YuNet ONNX)
+├── models/                # Model ringan face_detection_yunet_2023mar.onnx
 ├── static/                # Mobile-first PWA UI (index.html, manifest.json, sw.js, js/, icons/)
+├── .github/workflows/
+│   └── docker.yml         # CI/CD build & push image ke GHCR
 ├── mediamtx.yml           # Konfigurasi MediaMTX untuk Docker Compose
 ├── mediamtx.local.yml     # Konfigurasi MediaMTX untuk mode lokal/native
 ├── Dockerfile
+├── .dockerignore
 ├── docker-compose.yml
 ├── example.env            # Contoh konfigurasi environment
 └── .env.example           # Alias contoh environment
@@ -66,10 +75,10 @@ rusteye/
 1. **Siapkan file environment & folder persisten:**
    ```bash
    cp example.env .env
-   mkdir -p data recordings
-   sudo chown -R 1000:1000 data recordings
+   mkdir -p data recordings faces
+   sudo chown -R 1000:1000 data recordings faces
    ```
-   *(Penting: kedua container `rusteye-app` dan `rusteye-mediamtx` berjalan sebagai UID/GID `1000:1000` agar SQLite dan auto-hapus rekaman berjalan tanpa masalah permission.)*
+   *(Penting: kedua container `rusteye-app` dan `rusteye-mediamtx` berjalan sebagai UID/GID `1000:1000` agar SQLite, auto-hapus rekaman, dan penyimpanan riwayat wajah berjalan tanpa masalah permission.)*
 
 2. **Edit `.env` minimal pada variabel berikut:**
    - `ADMIN_PASSWORD` — password kuat untuk login dashboard admin.
@@ -77,10 +86,16 @@ rusteye/
    - `WEBRTC_ADDITIONAL_HOSTS` — isi dengan **IP LAN** server (misal `192.168.1.100`) atau domain/IP publik agar HP menerima kandidat WebRTC ICE dengan lancar.
    - `COOKIE_SECURE=true` — aktifkan jika diakses melalui HTTPS (Nginx Proxy Manager / Caddy / Cloudflare Tunnel).
 
-3. **Build dan jalankan stack RustEye + MediaMTX:**
-   ```bash
-   docker compose up -d --build
-   ```
+3. **Jalankan stack RustEye + MediaMTX:**
+   - **Cepat (image prebuilt dari GHCR — disarankan di VPS):**
+     ```bash
+     docker compose pull && docker compose up -d
+     ```
+     *(Jika package GHCR masih privat, set ke Public di GitHub Packages atau jalankan `docker login ghcr.io` satu kali di server.)*
+   - **Build langsung dari source:**
+     ```bash
+     docker compose up -d --build
+     ```
 
 4. **Akses aplikasi:**
    - Buka `http://<IP-SERVER>:8080` (atau domain HTTPS Anda).

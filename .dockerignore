@@ -1,0 +1,15 @@
+.git
+.github
+.env
+.DS_Store
+target/
+data/
+recordings/
+faces/
+bin/
+auto.crt
+auto.key
+**/__pycache__/
+*.pyc
+README.md
+mediamtx.local.yml

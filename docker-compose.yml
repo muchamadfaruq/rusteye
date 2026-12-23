@@ -15,6 +15,7 @@ services:
       - "8189:8189/tcp"
 
   rusteye:
+    image: ghcr.io/muchamadfaruq/rusteye:latest
     build: .
     container_name: rusteye-app
     restart: unless-stopped

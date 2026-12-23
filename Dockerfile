@@ -10,15 +10,25 @@ RUN mkdir src && echo "fn main() {}" > src/main.rs && cargo build --release && r
 # Build application
 COPY src ./src
 COPY migrations ./migrations
-RUN touch src/main.rs && cargo build --release
+RUN touch src/main.rs && cargo build --release && strip target/release/rusteye
 
-# Stage 2: Minimal runtime with ffmpeg & ca-certificates
+# Stage 2: Minimal runtime with ffmpeg, ca-certificates & headless OpenCV (YuNet ONNX)
 FROM debian:bookworm-slim
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg ca-certificates python3 python3-opencv \
+    && apt-get install -y --no-install-recommends \
+        ffmpeg \
+        ca-certificates \
+        python3 \
+        python3-venv \
+        libglib2.0-0 \
+        libgomp1 \
     && rm -rf /var/lib/apt/lists/* \
+    && python3 -m venv /opt/venv \
+    && /opt/venv/bin/pip install --no-cache-dir --only-binary=:all: opencv-python-headless \
     && useradd -m -u 1000 -s /usr/sbin/nologin rusteye
+
+ENV PATH="/opt/venv/bin:$PATH"
 
 WORKDIR /app
 
