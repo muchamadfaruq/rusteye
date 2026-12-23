@@ -36,5 +36,6 @@ services:
       - ./data:/app/data
       - ./recordings:/app/recordings
       - ./faces:/app/faces
+      - ./plates:/app/plates
     ports:
       - "${APP_PORT:-8080}:8080"
