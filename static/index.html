@@ -174,6 +174,17 @@
         </button>
 
         <button
+          @click="switchTab('plates')"
+          class="w-full min-h-[46px] flex items-center gap-3 px-4 rounded-xl text-sm font-medium transition"
+          :class="activeTab === 'plates' ? 'bg-orange-500/15 text-orange-300 border border-orange-500/30' : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'"
+        >
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 12h4M14 12h4"/>
+          </svg>
+          <span>Kendaraan</span>
+        </button>
+
+        <button
           @click="switchTab('settings')"
           class="w-full min-h-[46px] flex items-center gap-3 px-4 rounded-xl text-sm font-medium transition"
           :class="activeTab === 'settings' ? 'bg-orange-500/15 text-orange-300 border border-orange-500/30' : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'"
@@ -208,7 +219,7 @@
           <div class="min-w-0">
             <div class="flex items-center gap-2">
               <h2 class="text-base sm:text-lg font-bold text-white truncate"
-                x-text="!authenticated ? 'RustEye Live' : activeTab === 'live' ? 'Live View' : activeTab === 'cameras' ? 'Manajemen Kamera' : activeTab === 'recordings' ? 'Rekaman & Kuota' : activeTab === 'faces' ? 'Riwayat Deteksi Wajah' : 'Pengaturan'"></h2>
+                x-text="!authenticated ? 'RustEye Live' : activeTab === 'live' ? 'Live View' : activeTab === 'cameras' ? 'Manajemen Kamera' : activeTab === 'recordings' ? 'Rekaman & Kuota' : activeTab === 'faces' ? 'Riwayat Deteksi Wajah' : activeTab === 'plates' ? 'Riwayat Plat Kendaraan' : 'Pengaturan'"></h2>
               <span x-show="!authenticated" class="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-400/30 text-cyan-300 shrink-0">
                 Publik
               </span>
@@ -722,6 +733,92 @@
           </div>
         </section>
 
+        <!-- LICENSE PLATE (ALPR) HISTORY TAB -->
+        <section x-show="authenticated && activeTab === 'plates'" class="space-y-5 max-w-5xl mx-auto">
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div class="rounded-2xl border border-slate-800 bg-surface p-4">
+              <div class="text-xs text-slate-400">Total Plat</div>
+              <div class="text-2xl font-bold text-white mt-1" x-text="plateStats?.total_events ?? 0"></div>
+            </div>
+            <div class="rounded-2xl border border-slate-800 bg-surface p-4">
+              <div class="text-xs text-slate-400">Hari Ini</div>
+              <div class="text-2xl font-bold text-amber-400 mt-1" x-text="plateStats?.today_events ?? 0"></div>
+            </div>
+            <div class="rounded-2xl border border-slate-800 bg-surface p-4">
+              <div class="text-xs text-slate-400">Kamera ALPR Aktif</div>
+              <div class="text-2xl font-bold text-cyan-400 mt-1" x-text="plateStats?.active_plate_cameras ?? 0"></div>
+            </div>
+            <div class="rounded-2xl border border-slate-800 bg-surface p-4">
+              <div class="text-xs text-slate-400">Engine ALPR</div>
+              <div class="text-sm font-bold mt-2" :class="plateStats?.detector_available ? 'text-emerald-400' : 'text-rose-400'"
+                x-text="plateStats?.detector_available ? 'OpenCV + Tesseract Siap' : 'Tesseract Tidak Tersedia'"></div>
+            </div>
+          </div>
+
+          <div class="rounded-2xl border border-slate-800 bg-surface p-4 space-y-3">
+            <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+              <input
+                type="text"
+                x-model="plateSearchQuery"
+                @keydown.enter="loadPlatesTab()"
+                placeholder="Cari nomor plat (misal: B 1234 ABC)..."
+                class="sm:col-span-5 min-h-[42px] rounded-xl border border-slate-700 bg-obsidian px-3.5 text-sm text-white uppercase font-mono"
+              />
+              <select
+                x-model="selectedPlateCameraId"
+                @change="loadPlatesTab()"
+                class="sm:col-span-3 min-h-[42px] rounded-xl border border-slate-700 bg-obsidian px-3 text-sm text-white"
+              >
+                <option value="">Semua Kamera</option>
+                <template x-for="cam in cameras" :key="cam.id">
+                  <option :value="cam.id" x-text="cam.name"></option>
+                </template>
+              </select>
+              <div class="sm:col-span-4 flex gap-2">
+                <button
+                  @click="loadPlatesTab()"
+                  class="flex-1 min-h-[42px] px-3 rounded-xl bg-orange-500 text-slate-950 text-xs font-bold hover:brightness-110"
+                >
+                  Cari
+                </button>
+                <button
+                  @click="scanCameraPlatesNow()"
+                  :disabled="!selectedPlateCameraId || scanningPlateCameraId"
+                  class="min-h-[42px] px-3 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-200 text-xs font-semibold disabled:opacity-40"
+                >
+                  <span x-text="scanningPlateCameraId ? 'Memindai...' : 'Scan Sekarang'"></span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div x-show="loadingPlates" class="py-10 text-center text-sm text-slate-400">Memuat riwayat plat nomor...</div>
+
+          <div x-show="!loadingPlates && plateEvents.length === 0" class="rounded-3xl border border-dashed border-slate-800 bg-surface/50 p-10 text-center text-sm text-slate-400">
+            Belum ada plat nomor kendaraan yang tercatat. Aktifkan <strong class="text-slate-200">Deteksi Plat Nomor (ALPR)</strong> pada menu Edit Kamera di tab Kamera.
+          </div>
+
+          <div x-show="!loadingPlates && plateEvents.length > 0" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
+            <template x-for="ev in plateEvents" :key="ev.id">
+              <div
+                @click="activePlateEvent = ev"
+                class="rounded-2xl border border-slate-800 bg-surface overflow-hidden hover:border-amber-500/50 cursor-pointer transition"
+              >
+                <div class="aspect-video bg-black overflow-hidden">
+                  <img :src="ev.crop_url" alt="Crop Plat Nomor" class="w-full h-full object-contain bg-black" loading="lazy" />
+                </div>
+                <div class="p-3.5 space-y-1">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="px-2.5 py-0.5 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 font-mono font-bold text-sm tracking-wider" x-text="ev.plate_number"></span>
+                    <span class="text-[11px] text-slate-400 truncate" x-text="ev.camera_name"></span>
+                  </div>
+                  <div class="text-xs text-slate-400" x-text="formatRecordingTime(ev.detected_at)"></div>
+                </div>
+              </div>
+            </template>
+          </div>
+        </section>
+
         <!-- FACE DETECTION HISTORY TAB -->
         <section x-show="authenticated && activeTab === 'faces'" class="space-y-5 max-w-5xl mx-auto">
           <!-- Stats Cards -->
@@ -974,7 +1071,7 @@
 
     <!-- Mobile Bottom Navigation Bar (Admin Only) -->
     <nav x-show="authenticated" class="md:hidden fixed inset-x-0 bottom-0 z-40 border-t border-slate-800/90 bg-obsidian/95 backdrop-blur-xl safe-pb">
-      <div class="grid grid-cols-5 h-16">
+      <div class="grid grid-cols-6 h-16">
         <button
           @click="switchTab('live')"
           class="flex flex-col items-center justify-center gap-1 min-h-[44px] transition"
@@ -1014,6 +1111,16 @@
             <path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="9" cy="10" r="1" fill="currentColor"/><circle cx="15" cy="10" r="1" fill="currentColor"/><path d="M9.5 15a3.5 3.5 0 0 0 5 0"/>
           </svg>
           <span class="text-[10px] font-semibold">Wajah</span>
+        </button>
+        <button
+          @click="switchTab('plates')"
+          class="flex flex-col items-center justify-center gap-1 min-h-[44px] transition"
+          :class="activeTab === 'plates' ? 'text-orange-400' : 'text-slate-400'"
+        >
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 12h4M14 12h4"/>
+          </svg>
+          <span class="text-[10px] font-semibold">Plat</span>
         </button>
         <button
           @click="switchTab('settings')"
@@ -1345,6 +1452,34 @@
             Foto riwayat paling lama akan otomatis terhapus saat jumlah melebihi <span class="text-emerald-300 font-semibold" x-text="cameraForm.face_max_events"></span> foto.
           </p>
         </div>
+
+        <!-- Per-Camera License Plate (ALPR) Settings -->
+        <div class="rounded-2xl border border-slate-800 bg-obsidian/70 p-4 space-y-3">
+          <label class="flex items-start gap-3 min-h-[44px] cursor-pointer">
+            <input type="checkbox" x-model="cameraForm.plate_detect_enabled" class="w-5 h-5 mt-0.5 accent-amber-500" />
+            <div>
+              <div class="text-sm font-semibold text-slate-100">Aktifkan Deteksi Plat Nomor Kendaraan (ALPR)</div>
+              <div class="text-xs text-slate-400">Membaca plat nomor Indonesia dengan OpenCV + Tesseract dan menyimpannya ke tab Kendaraan.</div>
+            </div>
+          </label>
+          <div x-show="cameraForm.plate_detect_enabled" class="grid grid-cols-3 gap-2.5 pt-1">
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">Interval (detik)</label>
+              <input type="number" min="2" max="60" x-model.number="cameraForm.plate_detect_interval_secs"
+                class="w-full min-h-[42px] rounded-xl border border-slate-700 bg-surface px-2.5 text-sm text-white" />
+            </div>
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">Cooldown (detik)</label>
+              <input type="number" min="3" max="300" x-model.number="cameraForm.plate_detect_cooldown_secs"
+                class="w-full min-h-[42px] rounded-xl border border-slate-700 bg-surface px-2.5 text-sm text-white" />
+            </div>
+            <div>
+              <label class="block text-[11px] text-slate-400 mb-1">Maks Event</label>
+              <input type="number" min="10" max="5000" x-model.number="cameraForm.plate_max_events"
+                class="w-full min-h-[42px] rounded-xl border border-slate-700 bg-surface px-2.5 text-sm text-white" />
+            </div>
+          </div>
+        </div>
       </div>
 
       <!-- Probe Preview inside Form -->
@@ -1407,6 +1542,51 @@
           Unduh Wajah
         </a>
         <button @click="activeFaceEvent && deleteFaceEvent(activeFaceEvent)"
+          class="min-h-[44px] px-4 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-200 text-xs font-semibold ml-auto">
+          Hapus
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- PLATE EVENT DETAIL MODAL -->
+  <div x-show="activePlateEvent" x-cloak class="fixed inset-0 z-[85] flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm">
+    <div @click.outside="activePlateEvent = null" class="w-full max-w-3xl rounded-3xl border border-slate-700 bg-surface overflow-hidden shadow-2xl">
+      <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2">
+            <span class="px-2.5 py-0.5 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 font-mono font-bold text-sm" x-text="activePlateEvent?.plate_number"></span>
+            <span class="text-sm font-bold text-white truncate" x-text="activePlateEvent?.camera_name"></span>
+          </div>
+          <div class="text-xs text-slate-400 mt-0.5" x-text="activePlateEvent ? formatRecordingTime(activePlateEvent.detected_at) : ''"></div>
+        </div>
+        <button @click="activePlateEvent = null" class="w-11 h-11 rounded-xl bg-slate-800 text-slate-200 flex items-center justify-center shrink-0">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="bg-black flex items-center justify-center max-h-[65vh] overflow-hidden">
+        <img :src="activePlateEvent?.frame_url" alt="Frame Deteksi Plat" class="w-full h-full object-contain max-h-[65vh]" />
+      </div>
+      <div class="px-5 py-3.5 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
+        <button
+          @click="activePlateEvent && jumpToFaceEventRecording(activePlateEvent)"
+          class="min-h-[44px] px-4 rounded-xl bg-orange-500 text-slate-950 text-xs font-bold hover:brightness-110"
+        >
+          ▶ Putar Kejadian
+        </button>
+        <button
+          @click="activePlateEvent && exportFaceEventClip(activePlateEvent)"
+          class="min-h-[44px] px-4 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-200 text-xs font-semibold"
+        >
+          ✂️ Klip Kejadian
+        </button>
+        <a :href="activePlateEvent?.frame_url" :download="activePlateEvent?.frame_filename"
+          class="min-h-[44px] px-4 rounded-xl border border-cyan-500/40 bg-cyan-500/10 text-cyan-200 text-xs font-semibold flex items-center">
+          Unduh Frame
+        </a>
+        <button @click="activePlateEvent && deletePlateEvent(activePlateEvent)"
           class="min-h-[44px] px-4 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-200 text-xs font-semibold ml-auto">
           Hapus
         </button>

@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use tracing::warn;
@@ -11,6 +12,7 @@ use crate::domain::{
 };
 use crate::error::{AppError, AppResult};
 use crate::repositories::{CameraReader, FaceEventRepository};
+use crate::services::FaceCooldownTracker;
 
 #[derive(Clone)]
 pub struct FaceService {
@@ -20,6 +22,7 @@ pub struct FaceService {
     store: Arc<dyn FaceImageStore>,
     snapshot: Arc<dyn SnapshotCapturer>,
     last_scan_at: Arc<tokio::sync::RwLock<Option<String>>>,
+    cooldown_tracker: Arc<tokio::sync::Mutex<FaceCooldownTracker>>,
 }
 
 impl FaceService {
@@ -37,6 +40,7 @@ impl FaceService {
             store,
             snapshot,
             last_scan_at: Arc::new(tokio::sync::RwLock::new(None)),
+            cooldown_tracker: Arc::new(tokio::sync::Mutex::new(FaceCooldownTracker::new())),
         }
     }
 
@@ -77,7 +81,10 @@ impl FaceService {
             .ok_or_else(|| AppError::NotFound("Kamera tidak ditemukan".to_string()))?;
 
         let frame_bytes = self.capture_for_detection(&camera).await?;
-        let detection = self.detector.detect_faces(&frame_bytes).await?;
+        let detection = self
+            .detector
+            .detect_faces_for_camera(&camera.id, &frame_bytes, false)
+            .await?;
         self.record_scan_timestamp().await;
 
         if detection.faces.is_empty() {
@@ -103,11 +110,21 @@ impl FaceService {
 
     pub async fn scan_camera_model(&self, camera: &Camera) -> AppResult<Option<FaceEventResponse>> {
         let frame_bytes = self.capture_for_detection(camera).await?;
-        let detection = self.detector.detect_faces(&frame_bytes).await?;
+        let detection = self
+            .detector
+            .detect_faces_for_camera(&camera.id, &frame_bytes, true)
+            .await?;
         self.record_scan_timestamp().await;
-        if detection.faces.is_empty() {
+
+        let cooldown = Duration::from_secs(camera.face_detect_cooldown_secs.max(3));
+        let should_save = {
+            let mut tracker = self.cooldown_tracker.lock().await;
+            tracker.evaluate(&camera.id, &detection.faces, cooldown, Instant::now())
+        };
+        if !should_save {
             return Ok(None);
         }
+
         let saved = self.persist_detection(camera, &detection).await?;
         Ok(Some(saved))
     }
@@ -235,6 +252,7 @@ mod tests {
                     h: 50,
                     score: 0.94,
                     crop_jpeg: vec![0xFF, 0xD8, 0xFF, 0xD9],
+                    embedding: vec![],
                 }],
                 annotated_jpeg: vec![0xFF, 0xD8, 0xFF, 0xD9],
             })
@@ -318,6 +336,10 @@ mod tests {
             face_detect_interval_secs: 3,
             face_detect_cooldown_secs: 10,
             face_max_events: 10,
+            plate_detect_enabled: false,
+            plate_detect_interval_secs: 3,
+            plate_detect_cooldown_secs: 20,
+            plate_max_events: 200,
             created_at: "2026-12-23T00:00:00Z".into(),
             updated_at: "2026-12-23T00:00:00Z".into(),
         };

@@ -8,7 +8,7 @@ mod routes;
 mod services;
 mod state;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -18,19 +18,22 @@ use tracing_subscriber::EnvFilter;
 
 use crate::config::AppConfig;
 use crate::domain::{
-    AuthService, BrandPresetRegistry, ClipExporter, FaceDetector, FaceImageStore, RecordingStore,
-    RelayProxy, RelaySync, SnapshotCapturer, StreamProber, ThumbnailGenerator,
+    AuthService, BrandPresetRegistry, ClipExporter, FaceDetector, FaceImageStore, PlateDetector,
+    PlateImageStore, RecordingStore, RelayProxy, RelaySync, SnapshotCapturer, StreamProber,
+    ThumbnailGenerator,
 };
 use crate::infra::{
-    FfmpegRunner, FsFaceImageStore, FsRecordingStore, MediaMtxClient, OpenCvFaceDetector,
-    SqliteCameraRepository,
+    FfmpegRunner, FsFaceImageStore, FsPlateImageStore, FsRecordingStore, MediaMtxClient,
+    OpenCvFaceDetector, OpenCvPlateDetector, SqliteCameraRepository,
 };
 use crate::repositories::{
-    CameraReader, CameraWriter, FaceEventRepository, RecordingSegmentRepository,
+    CameraReader, CameraWriter, FaceEventRepository, PlateEventRepository,
+    RecordingSegmentRepository,
 };
 use crate::routes::build_router;
 use crate::services::{
-    CameraService, FaceService, HmacAuthService, LoginRateLimiter, RecordingService, StreamService,
+    CameraService, FaceService, HmacAuthService, LoginRateLimiter, PlateService, RecordingService,
+    StreamService,
 };
 use crate::state::AppState;
 
@@ -69,6 +72,7 @@ async fn main() {
     let camera_reader: Arc<dyn CameraReader> = sqlite_repo.clone();
     let camera_writer: Arc<dyn CameraWriter> = sqlite_repo.clone();
     let recording_repo: Arc<dyn RecordingSegmentRepository> = sqlite_repo.clone();
+    let plate_repo: Arc<dyn PlateEventRepository> = sqlite_repo.clone();
     let face_repo: Arc<dyn FaceEventRepository> = sqlite_repo;
 
     let mediamtx = Arc::new(MediaMtxClient::new(
@@ -146,6 +150,23 @@ async fn main() {
         face_repo,
         face_detector,
         face_store,
+        snapshot_capturer.clone(),
+    ));
+
+    let plate_detector: Arc<dyn PlateDetector> =
+        Arc::new(OpenCvPlateDetector::new("scripts/detect_plates.py"));
+    let plate_store: Arc<dyn PlateImageStore> = match FsPlateImageStore::new("plates") {
+        Ok(store) => Arc::new(store),
+        Err(err) => {
+            eprintln!("Gagal inisialisasi folder riwayat plat nomor: {err}");
+            std::process::exit(1);
+        }
+    };
+    let plate_service = Arc::new(PlateService::new(
+        camera_reader.clone(),
+        plate_repo,
+        plate_detector,
+        plate_store,
         snapshot_capturer,
     ));
 
@@ -155,17 +176,19 @@ async fn main() {
         stream_service,
         recording_service: recording_service.clone(),
         face_service: face_service.clone(),
+        plate_service: plate_service.clone(),
         login_rate_limiter: Arc::new(LoginRateLimiter::new(10, 300)),
         preset_registry,
         cookie_secure: config.cookie_secure,
         session_ttl_secs: config.session_ttl_secs,
     };
 
-    // Background per-camera face detection worker (respects per-camera interval & cooldown).
-    let face_worker_reader = camera_reader;
+    // Background parallel per-camera face detection worker (smart cooldown + non-blocking per camera).
+    let face_worker_reader = camera_reader.clone();
     tokio::spawn(async move {
         let mut last_checked: HashMap<String, Instant> = HashMap::new();
-        let mut last_detected: HashMap<String, Instant> = HashMap::new();
+        let in_flight: Arc<tokio::sync::Mutex<HashSet<String>>> =
+            Arc::new(tokio::sync::Mutex::new(HashSet::new()));
         let mut interval = tokio::time::interval(Duration::from_secs(1));
 
         loop {
@@ -184,28 +207,91 @@ async fn main() {
                         continue;
                     }
                 }
-                let cooldown = Duration::from_secs(cam.face_detect_cooldown_secs.max(3));
-                if let Some(prev_det) = last_detected.get(&cam.id) {
-                    if now.duration_since(*prev_det) < cooldown {
+
+                // Skip if a scan for this camera is already running
+                {
+                    let mut guard = in_flight.lock().await;
+                    if !guard.insert(cam.id.clone()) {
+                        continue;
+                    }
+                }
+
+                last_checked.insert(cam.id.clone(), now);
+                let svc = face_service.clone();
+                let flight = in_flight.clone();
+                tokio::spawn(async move {
+                    let cam_id = cam.id.clone();
+                    match svc.scan_camera_model(&cam).await {
+                        Ok(Some(ev)) => {
+                            info!(
+                                camera = %cam.name,
+                                faces = ev.face_count,
+                                confidence = ev.confidence,
+                                "Wajah terdeteksi dan disimpan ke riwayat"
+                            );
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            warn!(camera = %cam.name, error = %err, "Gagal memindai wajah pada kamera");
+                        }
+                    }
+                    flight.lock().await.remove(&cam_id);
+                });
+            }
+        }
+    });
+
+    // Background parallel per-camera license plate (ALPR) worker.
+    let plate_worker_reader = camera_reader;
+    tokio::spawn(async move {
+        let mut last_checked: HashMap<String, Instant> = HashMap::new();
+        let in_flight: Arc<tokio::sync::Mutex<HashSet<String>>> =
+            Arc::new(tokio::sync::Mutex::new(HashSet::new()));
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
+
+        loop {
+            interval.tick().await;
+            let Ok(cameras) = plate_worker_reader.list_all().await else {
+                continue;
+            };
+            let now = Instant::now();
+            for cam in cameras {
+                if !cam.enabled || !cam.plate_detect_enabled {
+                    continue;
+                }
+                let check_every = Duration::from_secs(cam.plate_detect_interval_secs.max(2));
+                if let Some(prev) = last_checked.get(&cam.id) {
+                    if now.duration_since(*prev) < check_every {
+                        continue;
+                    }
+                }
+                {
+                    let mut guard = in_flight.lock().await;
+                    if !guard.insert(cam.id.clone()) {
                         continue;
                     }
                 }
                 last_checked.insert(cam.id.clone(), now);
-                match face_service.scan_camera_model(&cam).await {
-                    Ok(Some(ev)) => {
-                        info!(
-                            camera = %cam.name,
-                            faces = ev.face_count,
-                            confidence = ev.confidence,
-                            "Wajah terdeteksi dan disimpan ke riwayat"
-                        );
-                        last_detected.insert(cam.id.clone(), Instant::now());
+                let svc = plate_service.clone();
+                let flight = in_flight.clone();
+                tokio::spawn(async move {
+                    let cam_id = cam.id.clone();
+                    match svc.scan_camera_model(&cam).await {
+                        Ok(events) => {
+                            for ev in events {
+                                info!(
+                                    camera = %cam.name,
+                                    plate = %ev.plate_number,
+                                    "Plat nomor kendaraan terdeteksi dan disimpan"
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            warn!(camera = %cam.name, error = %err, "Gagal memindai plat nomor pada kamera");
+                        }
                     }
-                    Ok(None) => {}
-                    Err(err) => {
-                        warn!(camera = %cam.name, error = %err, "Gagal memindai wajah pada kamera");
-                    }
-                }
+                    flight.lock().await.remove(&cam_id);
+                });
             }
         }
     });

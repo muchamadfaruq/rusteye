@@ -12,6 +12,7 @@ pub struct DetectedFace {
     pub h: u32,
     pub score: f32,
     pub crop_jpeg: Vec<u8>,
+    pub embedding: Vec<f32>,
 }
 
 #[derive(Debug, Clone, Default)]

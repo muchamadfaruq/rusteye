@@ -53,6 +53,10 @@ pub struct Camera {
     pub face_detect_interval_secs: u64,
     pub face_detect_cooldown_secs: u64,
     pub face_max_events: u64,
+    pub plate_detect_enabled: bool,
+    pub plate_detect_interval_secs: u64,
+    pub plate_detect_cooldown_secs: u64,
+    pub plate_max_events: u64,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -133,6 +137,10 @@ pub struct CreateCameraInput {
     pub face_detect_interval_secs: Option<u64>,
     pub face_detect_cooldown_secs: Option<u64>,
     pub face_max_events: Option<u64>,
+    pub plate_detect_enabled: Option<bool>,
+    pub plate_detect_interval_secs: Option<u64>,
+    pub plate_detect_cooldown_secs: Option<u64>,
+    pub plate_max_events: Option<u64>,
 }
 
 impl fmt::Debug for CreateCameraInput {
@@ -174,6 +182,10 @@ pub struct UpdateCameraInput {
     pub face_detect_interval_secs: Option<u64>,
     pub face_detect_cooldown_secs: Option<u64>,
     pub face_max_events: Option<u64>,
+    pub plate_detect_enabled: Option<bool>,
+    pub plate_detect_interval_secs: Option<u64>,
+    pub plate_detect_cooldown_secs: Option<u64>,
+    pub plate_max_events: Option<u64>,
 }
 
 impl fmt::Debug for UpdateCameraInput {
@@ -220,6 +232,10 @@ pub struct CameraResponse {
     pub face_detect_interval_secs: u64,
     pub face_detect_cooldown_secs: u64,
     pub face_max_events: u64,
+    pub plate_detect_enabled: bool,
+    pub plate_detect_interval_secs: u64,
+    pub plate_detect_cooldown_secs: u64,
+    pub plate_max_events: u64,
     pub created_at: String,
     pub updated_at: String,
     pub whep_sub_url: String,
@@ -253,6 +269,10 @@ impl From<&Camera> for CameraResponse {
             face_detect_interval_secs: cam.face_detect_interval_secs,
             face_detect_cooldown_secs: cam.face_detect_cooldown_secs,
             face_max_events: cam.face_max_events,
+            plate_detect_enabled: cam.plate_detect_enabled,
+            plate_detect_interval_secs: cam.plate_detect_interval_secs,
+            plate_detect_cooldown_secs: cam.plate_detect_cooldown_secs,
+            plate_max_events: cam.plate_max_events,
             created_at: cam.created_at.clone(),
             updated_at: cam.updated_at.clone(),
             whep_sub_url: format!("/stream/whep/{}/{sub_profile}", cam.id),
@@ -448,6 +468,10 @@ mod tests {
             face_detect_interval_secs: 3,
             face_detect_cooldown_secs: 15,
             face_max_events: 200,
+            plate_detect_enabled: false,
+            plate_detect_interval_secs: 3,
+            plate_detect_cooldown_secs: 20,
+            plate_max_events: 200,
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
         };

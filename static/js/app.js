@@ -43,6 +43,15 @@ window.rustEyeApp = function () {
     activeFaceEvent: null,
     _facePollTimer: null,
 
+    // License Plate (ALPR) History
+    plateEvents: [],
+    plateStats: null,
+    selectedPlateCameraId: "",
+    plateSearchQuery: "",
+    loadingPlates: false,
+    scanningPlateCameraId: null,
+    activePlateEvent: null,
+
     // Live players registry (not reactive Proxy issues)
     _gridPlayers: {},
     _focusPlayer: null,
@@ -77,6 +86,10 @@ window.rustEyeApp = function () {
       face_detect_interval_secs: 3,
       face_detect_cooldown_secs: 15,
       face_max_events: 200,
+      plate_detect_enabled: false,
+      plate_detect_interval_secs: 3,
+      plate_detect_cooldown_secs: 20,
+      plate_max_events: 200,
     },
     helperForm: {
       host: "",
@@ -122,7 +135,7 @@ window.rustEyeApp = function () {
       window.addEventListener("hashchange", () => {
         if (!this.authenticated) return;
         const hashTab = window.location.hash.replace(/^#/, "");
-        if (["live", "cameras", "recordings", "faces", "settings"].includes(hashTab) && hashTab !== this.activeTab) {
+        if (["live", "cameras", "recordings", "faces", "plates", "settings"].includes(hashTab) && hashTab !== this.activeTab) {
           this.switchTab(hashTab);
         }
       });
@@ -189,7 +202,7 @@ window.rustEyeApp = function () {
     },
 
     _resolveInitialTab() {
-      const valid = ["live", "cameras", "recordings", "faces", "settings"];
+      const valid = ["live", "cameras", "recordings", "faces", "plates", "settings"];
       const hashTab = window.location.hash.replace(/^#/, "");
       if (valid.includes(hashTab)) return hashTab;
       const savedTab = localStorage.getItem("rusteye_tab");
@@ -377,7 +390,7 @@ window.rustEyeApp = function () {
     },
 
     switchTab(tab) {
-      const valid = ["live", "cameras", "recordings", "faces", "settings"];
+      const valid = ["live", "cameras", "recordings", "faces", "plates", "settings"];
       if (!valid.includes(tab)) {
         tab = "live";
       }
@@ -402,6 +415,8 @@ window.rustEyeApp = function () {
         } else if (tab === "faces") {
           this.loadFacesTab();
           this.startFacePolling();
+        } else if (tab === "plates") {
+          this.loadPlatesTab();
         }
       }
     },
@@ -608,6 +623,10 @@ window.rustEyeApp = function () {
         face_detect_interval_secs: 3,
         face_detect_cooldown_secs: 15,
         face_max_events: 200,
+        plate_detect_enabled: false,
+        plate_detect_interval_secs: 3,
+        plate_detect_cooldown_secs: 20,
+        plate_max_events: 200,
       };
       this.helperForm = {
         host: "",
@@ -669,6 +688,10 @@ window.rustEyeApp = function () {
         face_detect_interval_secs: Number(cam.face_detect_interval_secs) || 3,
         face_detect_cooldown_secs: Number(cam.face_detect_cooldown_secs) || 15,
         face_max_events: Number(cam.face_max_events) || 200,
+        plate_detect_enabled: Boolean(cam.plate_detect_enabled),
+        plate_detect_interval_secs: Number(cam.plate_detect_interval_secs) || 3,
+        plate_detect_cooldown_secs: Number(cam.plate_detect_cooldown_secs) || 20,
+        plate_max_events: Number(cam.plate_max_events) || 200,
       };
       this.helperForm = {
         host: parsedMain ? parsedMain.host : "",
@@ -792,6 +815,10 @@ window.rustEyeApp = function () {
               face_detect_interval_secs: Math.min(60, Math.max(2, Number(this.cameraForm.face_detect_interval_secs) || 3)),
               face_detect_cooldown_secs: Math.min(300, Math.max(3, Number(this.cameraForm.face_detect_cooldown_secs) || 15)),
               face_max_events: Math.min(5000, Math.max(10, Number(this.cameraForm.face_max_events) || 200)),
+              plate_detect_enabled: this.cameraForm.plate_detect_enabled,
+              plate_detect_interval_secs: Math.min(60, Math.max(2, Number(this.cameraForm.plate_detect_interval_secs) || 3)),
+              plate_detect_cooldown_secs: Math.min(300, Math.max(3, Number(this.cameraForm.plate_detect_cooldown_secs) || 20)),
+              plate_max_events: Math.min(5000, Math.max(10, Number(this.cameraForm.plate_max_events) || 200)),
             }
           : {
               name: this.cameraForm.name.trim(),
@@ -807,6 +834,10 @@ window.rustEyeApp = function () {
               face_detect_interval_secs: Math.min(60, Math.max(2, Number(this.cameraForm.face_detect_interval_secs) || 3)),
               face_detect_cooldown_secs: Math.min(300, Math.max(3, Number(this.cameraForm.face_detect_cooldown_secs) || 15)),
               face_max_events: Math.min(5000, Math.max(10, Number(this.cameraForm.face_max_events) || 200)),
+              plate_detect_enabled: this.cameraForm.plate_detect_enabled,
+              plate_detect_interval_secs: Math.min(60, Math.max(2, Number(this.cameraForm.plate_detect_interval_secs) || 3)),
+              plate_detect_cooldown_secs: Math.min(300, Math.max(3, Number(this.cameraForm.plate_detect_cooldown_secs) || 20)),
+              plate_max_events: Math.min(5000, Math.max(10, Number(this.cameraForm.plate_max_events) || 200)),
             };
 
         const resp = await this.apiFetch(url, {
@@ -1085,6 +1116,7 @@ window.rustEyeApp = function () {
           return;
         }
         this.activeFaceEvent = null;
+        this.activePlateEvent = null;
         this.activeTab = "recordings";
         localStorage.setItem("rusteye_active_tab", "recordings");
         this.selectedRecCameraId = ev.camera_id;
@@ -1289,6 +1321,61 @@ window.rustEyeApp = function () {
         clearInterval(this._facePollTimer);
         this._facePollTimer = null;
       }
+    },
+
+    async loadPlatesTab() {
+      this.loadingPlates = true;
+      try {
+        const params = new URLSearchParams();
+        if (this.selectedPlateCameraId) params.set("camera_id", this.selectedPlateCameraId);
+        if (this.plateSearchQuery.trim()) params.set("q", this.plateSearchQuery.trim());
+        const qs = params.toString();
+        const [evResp, stResp] = await Promise.all([
+          this.apiFetch(`/api/plates${qs ? `?${qs}` : ""}`),
+          this.apiFetch("/api/plates/stats"),
+        ]);
+        if (evResp.ok) this.plateEvents = await evResp.json();
+        if (stResp.ok) this.plateStats = await stResp.json();
+      } catch (_) {}
+      this.loadingPlates = false;
+    },
+
+    async scanCameraPlatesNow() {
+      if (!this.selectedPlateCameraId) return;
+      this.scanningPlateCameraId = this.selectedPlateCameraId;
+      try {
+        const resp = await this.apiFetch(
+          `/api/plates/scan/${encodeURIComponent(this.selectedPlateCameraId)}`,
+          { method: "POST" }
+        );
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          this.showToast(data.error || "Gagal memindai plat nomor", "error");
+          return;
+        }
+        if (data.detected) {
+          this.showToast(`Plat terdeteksi: ${data.plates.join(", ")}`, "success");
+          await this.loadPlatesTab();
+        } else {
+          this.showToast("Tidak ada plat nomor terdeteksi pada frame saat ini", "info");
+        }
+      } catch (err) {
+        this.showToast(err.message || "Gagal memindai plat nomor", "error");
+      } finally {
+        this.scanningPlateCameraId = null;
+      }
+    },
+
+    async deletePlateEvent(ev) {
+      try {
+        const resp = await this.apiFetch(`/api/plates/${encodeURIComponent(ev.id)}`, {
+          method: "DELETE",
+        });
+        if (!resp.ok) return;
+        this.activePlateEvent = null;
+        this.showToast("Riwayat plat nomor dihapus", "success");
+        await this.loadPlatesTab();
+      } catch (_) {}
     },
 
     async loadFacesTab() {

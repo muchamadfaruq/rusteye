@@ -2,6 +2,7 @@ pub mod auth;
 pub mod cameras;
 pub mod faces;
 pub mod health;
+pub mod plates;
 pub mod presets;
 pub mod recordings;
 pub mod stream;

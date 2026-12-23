@@ -9,6 +9,7 @@ use serde::Serialize;
 use crate::domain::auth::{MediaMtxAuthRequest, SessionUser};
 use crate::domain::camera::Camera;
 use crate::domain::face::FaceDetectionOutput;
+use crate::domain::plate::PlateDetectionOutput;
 use crate::domain::probe::ProbeResult;
 use crate::domain::recording::{CleanupReport, StoredSegment};
 use crate::error::AppResult;
@@ -129,12 +130,47 @@ pub trait RecordingStore: Send + Sync {
 #[async_trait]
 pub trait FaceDetector: Send + Sync {
     async fn detect_faces(&self, jpeg_bytes: &[u8]) -> AppResult<FaceDetectionOutput>;
+    async fn detect_faces_for_camera(
+        &self,
+        _camera_id: &str,
+        jpeg_bytes: &[u8],
+        _motion_check: bool,
+    ) -> AppResult<FaceDetectionOutput> {
+        self.detect_faces(jpeg_bytes).await
+    }
     async fn is_available(&self) -> bool;
 }
 
 /// Stores and serves cropped face snapshots and annotated detection frames (ISP).
 #[async_trait]
 pub trait FaceImageStore: Send + Sync {
+    async fn save_images(
+        &self,
+        camera_id: &str,
+        crop_filename: &str,
+        crop_jpeg: &[u8],
+        frame_filename: &str,
+        frame_jpeg: &[u8],
+    ) -> AppResult<()>;
+    async fn resolve_image_path(&self, camera_id: &str, filename: &str) -> AppResult<PathBuf>;
+    async fn delete_images(&self, camera_id: &str, filenames: &[String]) -> AppResult<()>;
+}
+
+/// Detects vehicle license plates inside a JPEG frame (ISP).
+#[async_trait]
+pub trait PlateDetector: Send + Sync {
+    async fn detect_plates_for_camera(
+        &self,
+        camera_id: &str,
+        jpeg_bytes: &[u8],
+        motion_check: bool,
+    ) -> AppResult<PlateDetectionOutput>;
+    async fn is_available(&self) -> bool;
+}
+
+/// Stores and serves cropped license plate snapshots and annotated detection frames (ISP).
+#[async_trait]
+pub trait PlateImageStore: Send + Sync {
     async fn save_images(
         &self,
         camera_id: &str,

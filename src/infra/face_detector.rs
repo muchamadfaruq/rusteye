@@ -1,18 +1,27 @@
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use serde::Deserialize;
-use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::Mutex;
 use tokio::time::timeout;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use crate::domain::{DetectedFace, FaceDetectionOutput, FaceDetector, FaceImageStore};
 use crate::error::{AppError, AppResult};
+
+#[derive(Debug, Serialize)]
+struct WorkerRequest<'a> {
+    camera_id: &'a str,
+    jpeg_b64: String,
+    motion_check: bool,
+}
 
 #[derive(Debug, Deserialize)]
 struct ScriptFaceItem {
@@ -23,6 +32,8 @@ struct ScriptFaceItem {
     score: f32,
     #[serde(default)]
     crop_jpeg_b64: String,
+    #[serde(default)]
+    embedding: Vec<f32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -31,6 +42,14 @@ struct ScriptOutput {
     faces: Vec<ScriptFaceItem>,
     #[serde(default)]
     annotated_jpeg_b64: String,
+    #[serde(default)]
+    skipped_static: bool,
+}
+
+struct PersistentWorker {
+    _child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
 }
 
 #[derive(Clone)]
@@ -39,6 +58,7 @@ pub struct OpenCvFaceDetector {
     model_path: PathBuf,
     score_threshold: f32,
     timeout: Duration,
+    worker: Arc<Mutex<Option<PersistentWorker>>>,
 }
 
 impl OpenCvFaceDetector {
@@ -52,13 +72,46 @@ impl OpenCvFaceDetector {
             model_path: model_path.into(),
             score_threshold: score_threshold.clamp(0.3, 0.98),
             timeout: Duration::from_secs(10),
+            worker: Arc::new(Mutex::new(None)),
         }
     }
-}
 
-#[async_trait]
-impl FaceDetector for OpenCvFaceDetector {
-    async fn detect_faces(&self, jpeg_bytes: &[u8]) -> AppResult<FaceDetectionOutput> {
+    fn spawn_worker(&self) -> AppResult<PersistentWorker> {
+        let mut child = Command::new("python3")
+            .arg(&self.script_path)
+            .arg(&self.model_path)
+            .arg(self.score_threshold.to_string())
+            .arg("--worker")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| {
+                AppError::Internal(format!("Gagal menjalankan Python OpenCV worker: {e}"))
+            })?;
+
+        let stdin = child.stdin.take().ok_or_else(|| {
+            AppError::Internal("Gagal membuka stdin worker deteksi wajah".to_string())
+        })?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            AppError::Internal("Gagal membuka stdout worker deteksi wajah".to_string())
+        })?;
+
+        info!("Persistent Python AI worker (YuNet) dimulai");
+        Ok(PersistentWorker {
+            _child: child,
+            stdin,
+            stdout: BufReader::new(stdout),
+        })
+    }
+
+    async fn run_on_worker(
+        &self,
+        camera_id: &str,
+        jpeg_bytes: &[u8],
+        motion_check: bool,
+    ) -> AppResult<FaceDetectionOutput> {
         if jpeg_bytes.is_empty() {
             return Ok(FaceDetectionOutput::default());
         }
@@ -68,50 +121,63 @@ impl FaceDetector for OpenCvFaceDetector {
             ));
         }
 
-        let mut child = Command::new("python3")
-            .arg(&self.script_path)
-            .arg(&self.model_path)
-            .arg(self.score_threshold.to_string())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| {
-                AppError::Internal(format!("Gagal menjalankan Python OpenCV detector: {e}"))
-            })?;
+        let req = WorkerRequest {
+            camera_id,
+            jpeg_b64: STANDARD.encode(jpeg_bytes),
+            motion_check,
+        };
+        let mut req_line = serde_json::to_string(&req)
+            .map_err(|e| AppError::Internal(format!("Gagal serialisasi request AI: {e}")))?;
+        req_line.push('\n');
 
-        if let Some(mut stdin) = child.stdin.take() {
-            let payload = jpeg_bytes.to_vec();
-            let _ = stdin.write_all(&payload).await;
-            let _ = stdin.shutdown().await;
+        let mut guard = self.worker.lock().await;
+        if guard.is_none() {
+            *guard = Some(self.spawn_worker()?);
         }
 
-        let output = match timeout(self.timeout, child.wait_with_output()).await {
-            Ok(Ok(out)) => out,
-            Ok(Err(e)) => {
-                return Err(AppError::Internal(format!(
-                    "Proses deteksi wajah gagal: {e}"
-                )));
-            }
-            Err(_) => {
-                return Err(AppError::BadGateway(
-                    "Proses deteksi wajah timeout".to_string(),
-                ));
+        let response_line = {
+            let worker = guard.as_mut().unwrap();
+            let io_fut = async {
+                worker.stdin.write_all(req_line.as_bytes()).await?;
+                worker.stdin.flush().await?;
+                let mut line = String::new();
+                let n = worker.stdout.read_line(&mut line).await?;
+                if n == 0 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "AI worker exited",
+                    ));
+                }
+                Ok(line)
+            };
+
+            match timeout(self.timeout, io_fut).await {
+                Ok(Ok(line)) => line,
+                Ok(Err(e)) => {
+                    warn!(error = %e, "Persistent AI worker terputus, akan di-restart otomatis");
+                    *guard = None;
+                    return Err(AppError::Internal(format!(
+                        "Proses deteksi wajah terputus: {e}"
+                    )));
+                }
+                Err(_) => {
+                    warn!("Persistent AI worker timeout, merestart worker");
+                    *guard = None;
+                    return Err(AppError::BadGateway(
+                        "Proses deteksi wajah timeout".to_string(),
+                    ));
+                }
             }
         };
 
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            warn!(error = %stderr.trim(), "Script deteksi wajah mengembalikan error");
-            return Err(AppError::Internal(
-                "Deteksi wajah gagal dijalankan (pastikan python3 & opencv terpasang)".to_string(),
-            ));
-        }
-
-        let parsed: ScriptOutput = serde_json::from_slice(&output.stdout).map_err(|e| {
+        let parsed: ScriptOutput = serde_json::from_str(response_line.trim()).map_err(|e| {
             AppError::Internal(format!("Output deteksi wajah tidak valid: {e}"))
         })?;
+
+        if parsed.skipped_static {
+            debug!(camera_id, "Frame statis tanpa gerakan, inferensi AI dilewati");
+            return Ok(FaceDetectionOutput::default());
+        }
 
         if parsed.faces.is_empty() {
             return Ok(FaceDetectionOutput::default());
@@ -133,6 +199,7 @@ impl FaceDetector for OpenCvFaceDetector {
                 crop_jpeg: STANDARD
                     .decode(f.crop_jpeg_b64.as_bytes())
                     .unwrap_or_default(),
+                embedding: f.embedding,
             })
             .collect::<Vec<_>>();
 
@@ -142,6 +209,23 @@ impl FaceDetector for OpenCvFaceDetector {
             faces,
             annotated_jpeg,
         })
+    }
+}
+
+#[async_trait]
+impl FaceDetector for OpenCvFaceDetector {
+    async fn detect_faces(&self, jpeg_bytes: &[u8]) -> AppResult<FaceDetectionOutput> {
+        self.run_on_worker("", jpeg_bytes, false).await
+    }
+
+    async fn detect_faces_for_camera(
+        &self,
+        camera_id: &str,
+        jpeg_bytes: &[u8],
+        motion_check: bool,
+    ) -> AppResult<FaceDetectionOutput> {
+        self.run_on_worker(camera_id, jpeg_bytes, motion_check)
+            .await
     }
 
     async fn is_available(&self) -> bool {

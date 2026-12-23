@@ -120,6 +120,20 @@ pub fn build_router(state: AppState, static_dir: &str) -> Router {
             get(handlers::faces::serve_face_image),
         )
         .route("/api/faces/{id}", axum::routing::delete(handlers::faces::delete_face))
+        .route(
+            "/api/plates",
+            get(handlers::plates::list_plates).delete(handlers::plates::clear_plates),
+        )
+        .route("/api/plates/stats", get(handlers::plates::plate_stats))
+        .route(
+            "/api/plates/scan/{camera_id}",
+            post(handlers::plates::scan_camera_plates),
+        )
+        .route(
+            "/api/plates/image/{camera_id}/{filename}",
+            get(handlers::plates::serve_plate_image),
+        )
+        .route("/api/plates/{id}", axum::routing::delete(handlers::plates::delete_plate))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     let public_routes = Router::new()
@@ -177,14 +191,15 @@ mod tests {
     use super::*;
     use crate::domain::{
         BrandPresetRegistry, Camera, CleanupReport, ClipExporter, FaceDetectionOutput,
-        FaceDetector, FaceImageStore, ProbeResult, ProxiedResponse, RecordingStore, RelayProxy,
-        RelaySync, SnapshotCapturer, StoredSegment, StreamProber, SyncReport, ThumbnailGenerator,
+        FaceDetector, FaceImageStore, PlateDetectionOutput, PlateDetector, PlateImageStore,
+        ProbeResult, ProxiedResponse, RecordingStore, RelayProxy, RelaySync, SnapshotCapturer,
+        StoredSegment, StreamProber, SyncReport, ThumbnailGenerator,
     };
     use crate::error::{AppError, AppResult};
     use crate::infra::SqliteCameraRepository;
     use crate::services::{
-        CameraService, FaceService, HmacAuthService, LoginRateLimiter, RecordingService,
-        StreamService,
+        CameraService, FaceService, HmacAuthService, LoginRateLimiter, PlateService,
+        RecordingService, StreamService,
     };
 
     struct NoopRelay;
@@ -377,6 +392,49 @@ mod tests {
         }
     }
 
+    struct MockPlateDetector;
+
+    #[async_trait]
+    impl PlateDetector for MockPlateDetector {
+        async fn detect_plates_for_camera(
+            &self,
+            _camera_id: &str,
+            _jpeg_bytes: &[u8],
+            _motion_check: bool,
+        ) -> AppResult<PlateDetectionOutput> {
+            Ok(PlateDetectionOutput::default())
+        }
+        async fn is_available(&self) -> bool {
+            true
+        }
+    }
+
+    struct MockPlateStore;
+
+    #[async_trait]
+    impl PlateImageStore for MockPlateStore {
+        async fn save_images(
+            &self,
+            _camera_id: &str,
+            _crop_filename: &str,
+            _crop_jpeg: &[u8],
+            _frame_filename: &str,
+            _frame_jpeg: &[u8],
+        ) -> AppResult<()> {
+            Ok(())
+        }
+        async fn resolve_image_path(
+            &self,
+            _camera_id: &str,
+            _filename: &str,
+        ) -> AppResult<std::path::PathBuf> {
+            Err(AppError::NotFound("not found".into()))
+        }
+        async fn delete_images(&self, _camera_id: &str, _filenames: &[String]) -> AppResult<()> {
+            Ok(())
+        }
+    }
+
     async fn test_router() -> Router {
         let repo = Arc::new(
             SqliteCameraRepository::connect("sqlite::memory:")
@@ -415,9 +473,16 @@ mod tests {
         ));
         let face_service = Arc::new(FaceService::new(
             repo.clone(),
-            repo,
+            repo.clone(),
             Arc::new(MockFaceDetector),
             Arc::new(MockFaceStore),
+            media.clone(),
+        ));
+        let plate_service = Arc::new(PlateService::new(
+            repo.clone(),
+            repo,
+            Arc::new(MockPlateDetector),
+            Arc::new(MockPlateStore),
             media,
         ));
         let state = AppState {
@@ -426,6 +491,7 @@ mod tests {
             stream_service,
             recording_service,
             face_service,
+            plate_service,
             login_rate_limiter: Arc::new(LoginRateLimiter::new(10, 300)),
             preset_registry: presets,
             cookie_secure: false,

@@ -126,6 +126,10 @@ impl CameraService {
             face_detect_interval_secs,
             face_detect_cooldown_secs,
             face_max_events,
+            plate_detect_enabled: input.plate_detect_enabled.unwrap_or(false),
+            plate_detect_interval_secs: input.plate_detect_interval_secs.unwrap_or(3).clamp(2, 60),
+            plate_detect_cooldown_secs: input.plate_detect_cooldown_secs.unwrap_or(20).clamp(3, 300),
+            plate_max_events: input.plate_max_events.unwrap_or(200).clamp(10, 5000),
             created_at: now.clone(),
             updated_at: now,
         };
@@ -234,6 +238,18 @@ impl CameraService {
         }
         if let Some(max_events) = input.face_max_events {
             camera.face_max_events = max_events.clamp(10, 5000);
+        }
+        if let Some(plate_detect_enabled) = input.plate_detect_enabled {
+            camera.plate_detect_enabled = plate_detect_enabled;
+        }
+        if let Some(interval) = input.plate_detect_interval_secs {
+            camera.plate_detect_interval_secs = interval.clamp(2, 60);
+        }
+        if let Some(cooldown) = input.plate_detect_cooldown_secs {
+            camera.plate_detect_cooldown_secs = cooldown.clamp(3, 300);
+        }
+        if let Some(max_events) = input.plate_max_events {
+            camera.plate_max_events = max_events.clamp(10, 5000);
         }
 
         camera.updated_at = Utc::now().to_rfc3339();
@@ -404,6 +420,10 @@ mod tests {
                 face_detect_interval_secs: Some(3),
                 face_detect_cooldown_secs: Some(15),
                 face_max_events: Some(150),
+                plate_detect_enabled: None,
+                plate_detect_interval_secs: None,
+                plate_detect_cooldown_secs: None,
+                plate_max_events: None,
             })
             .await
             .unwrap();
@@ -434,6 +454,10 @@ mod tests {
                     face_detect_interval_secs: None,
                     face_detect_cooldown_secs: None,
                     face_max_events: None,
+                    plate_detect_enabled: None,
+                    plate_detect_interval_secs: None,
+                    plate_detect_cooldown_secs: None,
+                    plate_max_events: None,
                 },
             )
             .await
