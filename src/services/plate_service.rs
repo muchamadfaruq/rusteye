@@ -50,8 +50,9 @@ impl PlateService {
         camera_id: Option<&str>,
         query: Option<&str>,
         limit: usize,
+        offset: usize,
     ) -> AppResult<Vec<PlateEventResponse>> {
-        let events = self.repo.list(camera_id, query, limit).await?;
+        let events = self.repo.list(camera_id, query, limit, offset).await?;
         Ok(events.iter().map(PlateEventResponse::from).collect())
     }
 

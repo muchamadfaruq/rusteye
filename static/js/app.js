@@ -39,6 +39,8 @@ window.rustEyeApp = function () {
     faceStats: null,
     selectedFaceCameraId: "",
     loadingFaces: false,
+    loadingMoreFaces: false,
+    hasMoreFaces: false,
     scanningFaceCameraId: null,
     activeFaceEvent: null,
     _facePollTimer: null,
@@ -49,6 +51,8 @@ window.rustEyeApp = function () {
     selectedPlateCameraId: "",
     plateSearchQuery: "",
     loadingPlates: false,
+    loadingMorePlates: false,
+    hasMorePlates: false,
     scanningPlateCameraId: null,
     activePlateEvent: null,
 
@@ -1326,18 +1330,43 @@ window.rustEyeApp = function () {
     async loadPlatesTab() {
       this.loadingPlates = true;
       try {
-        const params = new URLSearchParams();
+        const pageSize = 48;
+        const params = new URLSearchParams({ limit: String(pageSize), offset: "0" });
         if (this.selectedPlateCameraId) params.set("camera_id", this.selectedPlateCameraId);
         if (this.plateSearchQuery.trim()) params.set("q", this.plateSearchQuery.trim());
-        const qs = params.toString();
         const [evResp, stResp] = await Promise.all([
-          this.apiFetch(`/api/plates${qs ? `?${qs}` : ""}`),
+          this.apiFetch(`/api/plates?${params.toString()}`),
           this.apiFetch("/api/plates/stats"),
         ]);
-        if (evResp.ok) this.plateEvents = await evResp.json();
+        if (evResp.ok) {
+          const rows = await evResp.json();
+          this.plateEvents = rows;
+          this.hasMorePlates = rows.length >= pageSize;
+        }
         if (stResp.ok) this.plateStats = await stResp.json();
       } catch (_) {}
       this.loadingPlates = false;
+    },
+
+    async loadMorePlates() {
+      if (this.loadingMorePlates || !this.hasMorePlates) return;
+      this.loadingMorePlates = true;
+      try {
+        const pageSize = 48;
+        const params = new URLSearchParams({
+          limit: String(pageSize),
+          offset: String(this.plateEvents.length),
+        });
+        if (this.selectedPlateCameraId) params.set("camera_id", this.selectedPlateCameraId);
+        if (this.plateSearchQuery.trim()) params.set("q", this.plateSearchQuery.trim());
+        const resp = await this.apiFetch(`/api/plates?${params.toString()}`);
+        if (resp.ok) {
+          const rows = await resp.json();
+          this.plateEvents = this.plateEvents.concat(rows);
+          this.hasMorePlates = rows.length >= pageSize;
+        }
+      } catch (_) {}
+      this.loadingMorePlates = false;
     },
 
     async scanCameraPlatesNow() {
@@ -1396,25 +1425,52 @@ window.rustEyeApp = function () {
         this.loadingFaces = true;
       }
       try {
-        const params = new URLSearchParams({ limit: "80" });
+        const pageSize = Math.max(48, this.faceEvents.length || 48);
+        const params = new URLSearchParams({ limit: String(silent ? pageSize : 48), offset: "0" });
         if (this.selectedFaceCameraId) {
           params.set("camera_id", this.selectedFaceCameraId);
         }
         const resp = await this.apiFetch(`/api/faces?${params.toString()}`);
         if (resp.ok) {
-          this.faceEvents = await resp.json();
+          const rows = await resp.json();
+          this.faceEvents = rows;
+          this.hasMoreFaces = rows.length >= (silent ? pageSize : 48);
         } else if (!silent) {
           this.faceEvents = [];
+          this.hasMoreFaces = false;
         }
       } catch (_) {
         if (!silent) {
           this.faceEvents = [];
+          this.hasMoreFaces = false;
         }
       } finally {
         if (!silent) {
           this.loadingFaces = false;
         }
       }
+    },
+
+    async loadMoreFaces() {
+      if (this.loadingMoreFaces || !this.hasMoreFaces) return;
+      this.loadingMoreFaces = true;
+      try {
+        const pageSize = 48;
+        const params = new URLSearchParams({
+          limit: String(pageSize),
+          offset: String(this.faceEvents.length),
+        });
+        if (this.selectedFaceCameraId) {
+          params.set("camera_id", this.selectedFaceCameraId);
+        }
+        const resp = await this.apiFetch(`/api/faces?${params.toString()}`);
+        if (resp.ok) {
+          const rows = await resp.json();
+          this.faceEvents = this.faceEvents.concat(rows);
+          this.hasMoreFaces = rows.length >= pageSize;
+        }
+      } catch (_) {}
+      this.loadingMoreFaces = false;
     },
 
     async selectFaceCameraFilter(cameraId) {

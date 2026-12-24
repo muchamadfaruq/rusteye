@@ -29,8 +29,8 @@
     };
   </script>
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js" defer></script>
-  <script src="/js/player.js?v=20261224" defer></script>
-  <script src="/js/app.js?v=20261224" defer></script>
+  <script src="/js/player.js?v=20261224b" defer></script>
+  <script src="/js/app.js?v=20261224b" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js" defer></script>
 
   <style>
@@ -817,6 +817,16 @@
               </div>
             </template>
           </div>
+
+          <div x-show="!loadingPlates && hasMorePlates" class="flex justify-center pt-2">
+            <button
+              @click="loadMorePlates()"
+              :disabled="loadingMorePlates"
+              class="min-h-[44px] px-6 rounded-xl border border-slate-700 bg-surface hover:bg-slate-800 text-sm font-semibold text-slate-200 disabled:opacity-50"
+            >
+              <span x-text="loadingMorePlates ? 'Memuat...' : 'Muat Lebih Banyak'"></span>
+            </button>
+          </div>
         </section>
 
         <!-- FACE DETECTION HISTORY TAB -->
@@ -941,6 +951,16 @@
                 </div>
               </article>
             </template>
+          </div>
+
+          <div x-show="!loadingFaces && hasMoreFaces" class="flex justify-center pt-2">
+            <button
+              @click="loadMoreFaces()"
+              :disabled="loadingMoreFaces"
+              class="min-h-[44px] px-6 rounded-xl border border-slate-700 bg-surface hover:bg-slate-800 text-sm font-semibold text-slate-200 disabled:opacity-50"
+            >
+              <span x-text="loadingMoreFaces ? 'Memuat...' : 'Muat Lebih Banyak'"></span>
+            </button>
           </div>
         </section>
 

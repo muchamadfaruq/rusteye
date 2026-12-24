@@ -319,8 +319,14 @@ impl FaceEventRepository for SqliteCameraRepository {
         Ok(())
     }
 
-    async fn list(&self, camera_id: Option<&str>, limit: usize) -> AppResult<Vec<FaceEvent>> {
+    async fn list(
+        &self,
+        camera_id: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> AppResult<Vec<FaceEvent>> {
         let clamped_limit = limit.clamp(1, 500) as i64;
+        let off = offset as i64;
         let rows = match camera_id.map(str::trim).filter(|s| !s.is_empty()) {
             Some(cid) => {
                 sqlx::query_as::<_, FaceEventRow>(
@@ -330,11 +336,12 @@ impl FaceEventRepository for SqliteCameraRepository {
                     FROM face_events
                     WHERE camera_id = ?
                     ORDER BY detected_at DESC
-                    LIMIT ?
+                    LIMIT ? OFFSET ?
                     "#,
                 )
                 .bind(cid)
                 .bind(clamped_limit)
+                .bind(off)
                 .fetch_all(&self.pool)
                 .await
             }
@@ -345,10 +352,11 @@ impl FaceEventRepository for SqliteCameraRepository {
                            crop_filename, frame_filename, detected_at
                     FROM face_events
                     ORDER BY detected_at DESC
-                    LIMIT ?
+                    LIMIT ? OFFSET ?
                     "#,
                 )
                 .bind(clamped_limit)
+                .bind(off)
                 .fetch_all(&self.pool)
                 .await
             }
@@ -390,7 +398,7 @@ impl FaceEventRepository for SqliteCameraRepository {
     async fn delete_all(&self, camera_id: Option<&str>) -> AppResult<Vec<FaceEvent>> {
         let rows = match camera_id.map(str::trim).filter(|s| !s.is_empty()) {
             Some(cid) => {
-                let list = FaceEventRepository::list(self, Some(cid), 500).await?;
+                let list = FaceEventRepository::list(self, Some(cid), 500, 0).await?;
                 sqlx::query("DELETE FROM face_events WHERE camera_id = ?")
                     .bind(cid)
                     .execute(&self.pool)
@@ -757,8 +765,10 @@ impl PlateEventRepository for SqliteCameraRepository {
         camera_id: Option<&str>,
         query: Option<&str>,
         limit: usize,
+        offset: usize,
     ) -> AppResult<Vec<PlateEvent>> {
         let lim = limit.clamp(1, 500) as i64;
+        let off = offset as i64;
         let q_like = query
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -772,7 +782,7 @@ impl PlateEventRepository for SqliteCameraRepository {
             WHERE (? IS NULL OR camera_id = ?)
               AND (? IS NULL OR UPPER(REPLACE(plate_number, ' ', '')) LIKE REPLACE(?, ' ', ''))
             ORDER BY detected_at DESC
-            LIMIT ?
+            LIMIT ? OFFSET ?
             "#,
         )
         .bind(camera_id)
@@ -780,6 +790,7 @@ impl PlateEventRepository for SqliteCameraRepository {
         .bind(&q_like)
         .bind(&q_like)
         .bind(lim)
+        .bind(off)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| AppError::Internal(format!("Gagal memuat riwayat plat nomor: {e}")))?;
@@ -817,7 +828,7 @@ impl PlateEventRepository for SqliteCameraRepository {
     }
 
     async fn clear_all(&self, camera_id: Option<&str>) -> AppResult<Vec<PlateEvent>> {
-        let removed = PlateEventRepository::list(self, camera_id, None, 5000).await?;
+        let removed = PlateEventRepository::list(self, camera_id, None, 5000, 0).await?;
         if let Some(cid) = camera_id {
             sqlx::query("DELETE FROM plate_events WHERE camera_id = ?")
                 .bind(cid)
@@ -987,7 +998,7 @@ mod tests {
         assert_eq!(pruned.len(), 1);
         assert_eq!(pruned[0].id, "ev1");
 
-        let remaining = FaceEventRepository::list(&repo, Some("cam1"), 10)
+        let remaining = FaceEventRepository::list(&repo, Some("cam1"), 10, 0)
             .await
             .unwrap();
         assert_eq!(remaining.len(), 2);

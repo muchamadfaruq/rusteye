@@ -15,6 +15,7 @@ use crate::state::AppState;
 pub struct FaceListQuery {
     pub camera_id: Option<String>,
     pub limit: Option<usize>,
+    pub offset: Option<usize>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -26,10 +27,11 @@ pub async fn list_faces(
     State(state): State<AppState>,
     Query(query): Query<FaceListQuery>,
 ) -> AppResult<Json<Vec<FaceEventResponse>>> {
-    let limit = query.limit.unwrap_or(60).clamp(1, 500);
+    let limit = query.limit.unwrap_or(48).clamp(1, 500);
+    let offset = query.offset.unwrap_or(0);
     let events = state
         .face_service
-        .list_events(query.camera_id.as_deref(), limit)
+        .list_events(query.camera_id.as_deref(), limit, offset)
         .await?;
     Ok(Json(events))
 }

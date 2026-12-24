@@ -48,8 +48,9 @@ impl FaceService {
         &self,
         camera_id: Option<&str>,
         limit: usize,
+        offset: usize,
     ) -> AppResult<Vec<FaceEventResponse>> {
-        let events = self.repo.list(camera_id, limit).await?;
+        let events = self.repo.list(camera_id, limit, offset).await?;
         Ok(events.iter().map(FaceEventResponse::from).collect())
     }
 

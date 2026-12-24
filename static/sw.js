@@ -1,4 +1,4 @@
-const CACHE_NAME = "rusteye-shell-v3";
+const CACHE_NAME = "rusteye-shell-v4";
 const SHELL_ASSETS = ["/", "/manifest.json", "/js/player.js", "/js/app.js", "/icons/icon.svg"];
 
 self.addEventListener("install", (event) => {

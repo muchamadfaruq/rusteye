@@ -7,7 +7,12 @@ use crate::error::AppResult;
 #[async_trait]
 pub trait FaceEventRepository: Send + Sync {
     async fn insert(&self, event: &FaceEvent) -> AppResult<()>;
-    async fn list(&self, camera_id: Option<&str>, limit: usize) -> AppResult<Vec<FaceEvent>>;
+    async fn list(
+        &self,
+        camera_id: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> AppResult<Vec<FaceEvent>>;
     async fn find_by_id(&self, id: &str) -> AppResult<Option<FaceEvent>>;
     async fn delete_by_id(&self, id: &str) -> AppResult<Option<FaceEvent>>;
     async fn delete_all(&self, camera_id: Option<&str>) -> AppResult<Vec<FaceEvent>>;

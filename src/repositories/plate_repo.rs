@@ -11,6 +11,7 @@ pub trait PlateEventRepository: Send + Sync {
         camera_id: Option<&str>,
         query: Option<&str>,
         limit: usize,
+        offset: usize,
     ) -> AppResult<Vec<PlateEvent>>;
     async fn find_by_id(&self, id: &str) -> AppResult<Option<PlateEvent>>;
     async fn delete(&self, id: &str) -> AppResult<Option<PlateEvent>>;

@@ -16,6 +16,7 @@ pub struct ListPlatesQuery {
     pub camera_id: Option<String>,
     pub q: Option<String>,
     pub limit: Option<usize>,
+    pub offset: Option<usize>,
 }
 
 pub async fn list_plates(
@@ -25,7 +26,11 @@ pub async fn list_plates(
     let camera_id = query.camera_id.as_deref().filter(|s| !s.trim().is_empty());
     let q = query.q.as_deref().filter(|s| !s.trim().is_empty());
     let limit = query.limit.unwrap_or(100);
-    let events = state.plate_service.list_events(camera_id, q, limit).await?;
+    let offset = query.offset.unwrap_or(0);
+    let events = state
+        .plate_service
+        .list_events(camera_id, q, limit, offset)
+        .await?;
     Ok(Json(events))
 }
 
