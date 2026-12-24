@@ -104,7 +104,7 @@ impl SqliteCameraRepository {
             .map_err(|e| AppError::Internal(format!("Konfigurasi DATABASE_URL tidak valid: {e}")))?
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
-            .busy_timeout(Duration::from_secs(5));
+            .busy_timeout(Duration::from_secs(15));
 
         let max_connections = if database_url.contains(":memory:") {
             1
@@ -510,33 +510,48 @@ impl From<RecordingSegmentRow> for RecordingSegmentRecord {
 
 #[async_trait]
 impl RecordingSegmentRepository for SqliteCameraRepository {
-    async fn upsert_segment(&self, segment: &RecordingSegmentRecord) -> AppResult<()> {
-        sqlx::query(
-            r#"
-            INSERT INTO recording_segments (
-                id, camera_id, filename, start_time, end_time,
-                duration_secs, size_bytes, is_pinned, thumbnail_path, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(camera_id, filename) DO UPDATE SET
-                start_time = excluded.start_time,
-                end_time = excluded.end_time,
-                duration_secs = excluded.duration_secs,
-                size_bytes = excluded.size_bytes
-            "#,
-        )
-        .bind(&segment.id)
-        .bind(&segment.camera_id)
-        .bind(&segment.filename)
-        .bind(&segment.start_time)
-        .bind(&segment.end_time)
-        .bind(segment.duration_secs)
-        .bind(segment.size_bytes as i64)
-        .bind(if segment.is_pinned { 1_i64 } else { 0_i64 })
-        .bind(&segment.thumbnail_path)
-        .bind(&segment.created_at)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| AppError::Internal(format!("Gagal menyimpan indeks rekaman: {e}")))?;
+    async fn upsert_segments_batch(&self, segments: &[RecordingSegmentRecord]) -> AppResult<()> {
+        if segments.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| AppError::Internal(format!("Gagal memulai transaksi indeks rekaman: {e}")))?;
+
+        for segment in segments {
+            sqlx::query(
+                r#"
+                INSERT INTO recording_segments (
+                    id, camera_id, filename, start_time, end_time,
+                    duration_secs, size_bytes, is_pinned, thumbnail_path, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(camera_id, filename) DO UPDATE SET
+                    start_time = excluded.start_time,
+                    end_time = excluded.end_time,
+                    duration_secs = excluded.duration_secs,
+                    size_bytes = excluded.size_bytes
+                "#,
+            )
+            .bind(&segment.id)
+            .bind(&segment.camera_id)
+            .bind(&segment.filename)
+            .bind(&segment.start_time)
+            .bind(&segment.end_time)
+            .bind(segment.duration_secs)
+            .bind(segment.size_bytes as i64)
+            .bind(if segment.is_pinned { 1_i64 } else { 0_i64 })
+            .bind(&segment.thumbnail_path)
+            .bind(&segment.created_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| AppError::Internal(format!("Gagal menyimpan indeks rekaman: {e}")))?;
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| AppError::Internal(format!("Gagal commit indeks rekaman: {e}")))?;
         Ok(())
     }
 

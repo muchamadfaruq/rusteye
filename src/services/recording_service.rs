@@ -44,10 +44,11 @@ impl RecordingService {
         let segments = self.store.list_segments(camera_id).await?;
         let now = Utc::now().to_rfc3339();
         let mut filenames = Vec::with_capacity(segments.len());
+        let mut records = Vec::with_capacity(segments.len());
 
         for seg in segments {
             filenames.push(seg.filename.clone());
-            let record = RecordingSegmentRecord {
+            records.push(RecordingSegmentRecord {
                 id: Uuid::new_v4().simple().to_string(),
                 camera_id: camera_id.to_string(),
                 filename: seg.filename,
@@ -58,9 +59,10 @@ impl RecordingService {
                 is_pinned: false,
                 thumbnail_path: None,
                 created_at: now.clone(),
-            };
-            self.segment_repo.upsert_segment(&record).await?;
+            });
         }
+
+        self.segment_repo.upsert_segments_batch(&records).await?;
 
         let _ = self
             .segment_repo

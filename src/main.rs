@@ -191,8 +191,9 @@ async fn main() {
     let ai_auth = auth_service;
     let ai_hls_base = config.mediamtx_hls_url.trim_end_matches('/').to_string();
     tokio::spawn(async move {
-        let mut last_face_checked: HashMap<String, Instant> = HashMap::new();
-        let mut last_plate_checked: HashMap<String, Instant> = HashMap::new();
+        let mut last_checked: HashMap<String, Instant> = HashMap::new();
+        let active_until: Arc<tokio::sync::Mutex<HashMap<String, Instant>>> =
+            Arc::new(tokio::sync::Mutex::new(HashMap::new()));
         let in_flight: Arc<tokio::sync::Mutex<HashSet<String>>> =
             Arc::new(tokio::sync::Mutex::new(HashSet::new()));
         let mut interval = tokio::time::interval(Duration::from_secs(1));
@@ -208,27 +209,27 @@ async fn main() {
                     continue;
                 }
 
-                let face_due = cam.face_detect_enabled
-                    && last_face_checked
-                        .get(&cam.id)
-                        .map(|prev| {
-                            now.duration_since(*prev)
-                                >= Duration::from_secs(cam.face_detect_interval_secs.max(2))
-                        })
-                        .unwrap_or(true);
+                // Auto-managed adaptive interval: 1s during active events, 2s when idle
+                let is_active = active_until
+                    .lock()
+                    .await
+                    .get(&cam.id)
+                    .map(|until| now < *until)
+                    .unwrap_or(false);
+                let target_interval = if is_active {
+                    Duration::from_secs(1)
+                } else {
+                    Duration::from_secs(2)
+                };
 
-                let plate_due = cam.plate_detect_enabled
-                    && last_plate_checked
-                        .get(&cam.id)
-                        .map(|prev| {
-                            now.duration_since(*prev)
-                                >= Duration::from_secs(cam.plate_detect_interval_secs.max(2))
-                        })
-                        .unwrap_or(true);
-
-                if !face_due && !plate_due {
-                    continue;
+                if let Some(prev) = last_checked.get(&cam.id) {
+                    if now.duration_since(*prev) < target_interval {
+                        continue;
+                    }
                 }
+
+                let face_due = cam.face_detect_enabled;
+                let plate_due = cam.plate_detect_enabled;
 
                 {
                     let mut guard = in_flight.lock().await;
@@ -237,17 +238,13 @@ async fn main() {
                     }
                 }
 
-                if face_due {
-                    last_face_checked.insert(cam.id.clone(), now);
-                }
-                if plate_due {
-                    last_plate_checked.insert(cam.id.clone(), now);
-                }
+                last_checked.insert(cam.id.clone(), now);
 
                 let snap = ai_snapshot.clone();
                 let f_svc = face_service.clone();
                 let p_svc = plate_service.clone();
                 let flight = in_flight.clone();
+                let active_map = active_until.clone();
                 let auth = ai_auth.clone();
                 let hls_base = ai_hls_base.clone();
                 tokio::spawn(async move {
@@ -278,9 +275,11 @@ async fn main() {
 
                     match frames_res {
                         Ok(frames) => {
+                            let mut saw_activity = false;
                             if face_due {
                                 match f_svc.scan_camera_frames(&cam, &frames).await {
                                     Ok(Some(ev)) => {
+                                        saw_activity = true;
                                         info!(
                                             camera = %cam.name,
                                             faces = ev.face_count,
@@ -297,6 +296,9 @@ async fn main() {
                             if plate_due {
                                 match p_svc.scan_camera_frames(&cam, &frames).await {
                                     Ok(events) => {
+                                        if !events.is_empty() {
+                                            saw_activity = true;
+                                        }
                                         for ev in events {
                                             info!(
                                                 camera = %cam.name,
@@ -309,6 +311,12 @@ async fn main() {
                                         warn!(camera = %cam.name, error = %err, "Gagal memindai plat nomor pada kamera");
                                     }
                                 }
+                            }
+                            if saw_activity {
+                                active_map
+                                    .lock()
+                                    .await
+                                    .insert(cam_id.clone(), Instant::now() + Duration::from_secs(10));
                             }
                         }
                         Err(err) => {

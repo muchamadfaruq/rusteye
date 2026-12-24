@@ -5,7 +5,7 @@ use crate::error::AppResult;
 
 #[async_trait]
 pub trait RecordingSegmentRepository: Send + Sync {
-    async fn upsert_segment(&self, segment: &RecordingSegmentRecord) -> AppResult<()>;
+    async fn upsert_segments_batch(&self, segments: &[RecordingSegmentRecord]) -> AppResult<()>;
     async fn list_segments_filtered(
         &self,
         camera_id: &str,

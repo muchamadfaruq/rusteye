@@ -113,20 +113,28 @@ CCT_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_"
 class PlateEngine:
     def __init__(
         self,
-        model_path="models/plate_detector_yolov9t.onnx",
+        model_path="models/plate_detector_yolov9s_608.onnx",
         ocr_model_path="models/plate_ocr_cct_global.onnx",
     ):
         self.has_tesseract = shutil.which("tesseract") is not None
         self.prev_gray = {}
         self.yolo_net = None
         self.ocr_net = None
-        self.yolo_size = 384
+        self.yolo_size = 608
 
         if os.path.isfile(model_path):
             try:
                 self.yolo_net = cv2.dnn.readNetFromONNX(model_path)
+                self.yolo_size = 608 if "608" in model_path else 384
             except Exception as exc:
-                sys.stderr.write(f"YOLOv9 plate model unavailable, falling back to contours: {exc}\n")
+                sys.stderr.write(f"YOLOv9-608 plate model unavailable: {exc}\n")
+
+        if self.yolo_net is None and os.path.isfile("models/plate_detector_yolov9t.onnx"):
+            try:
+                self.yolo_net = cv2.dnn.readNetFromONNX("models/plate_detector_yolov9t.onnx")
+                self.yolo_size = 384
+            except Exception as exc:
+                sys.stderr.write(f"YOLOv9-384 plate model unavailable, falling back to contours: {exc}\n")
 
         if os.path.isfile(ocr_model_path):
             try:
@@ -237,7 +245,7 @@ class PlateEngine:
         candidates.sort(key=lambda c: c[0], reverse=True)
         return [(x, y, bw, bh) for (_, x, y, bw, bh) in candidates[:12]]
 
-    def _ocr_with_cct(self, crop, min_char_conf=0.65):
+    def _ocr_with_cct(self, crop, min_char_conf=0.50):
         if self.ocr_net is None or crop is None or crop.size == 0:
             return None
         try:
@@ -306,7 +314,7 @@ class PlateEngine:
 
         h, w = img.shape[:2]
         if self.yolo_net is not None:
-            candidates = self._detect_with_yolo(img, conf_threshold=0.35)
+            candidates = self._detect_with_yolo(img, conf_threshold=0.28)
         else:
             candidates = self._find_plate_candidates(img)
         if not candidates:
